@@ -46,6 +46,7 @@ mod notifications;
 pub mod page_preview;
 #[cfg(target_os = "linux")]
 mod pinch;
+mod plan_usage;
 mod platform;
 mod retired_shared_profiles;
 mod simulator;

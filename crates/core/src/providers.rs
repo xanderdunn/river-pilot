@@ -1104,6 +1104,9 @@ impl Catalog {
         deadline: &Deadline,
     ) -> Result<Vec<ModelEntry>> {
         self.accounts.require_ready(provider)?;
+        if matches!(provider.api, Api::ClaudeCode | Api::Antigravity) {
+            crate::claude_code::require_installed(provider.api == Api::Antigravity).await?;
+        }
         let listing = if provider.models.listed() {
             self.listing_until(provider, mode, deadline).await?
         } else if seat_listing_url(provider).is_some() {
@@ -1363,6 +1366,9 @@ impl Catalog {
                     .models()
                     .await
             }
+            // Its models are fixed (`ModelSource::fixed`): Claude Code
+            // serves no listing.
+            Api::ClaudeCode | Api::Antigravity => Ok(Vec::new()),
         }
     }
 
@@ -3891,6 +3897,10 @@ pub(crate) fn wire_client_with_policy(
                 .with_session(session)
                 .with_backoff(backoff)
                 .with_provider_name(provider_name),
+        ),
+        Api::ClaudeCode | Api::Antigravity => anyhow::bail!(
+            "{} runs a CLI as a thread's whole agent, which takes no single model requests",
+            provider.display_name()
         ),
         Api::Chat => Arc::new(
             ChatClient::new(endpoint, retry)?

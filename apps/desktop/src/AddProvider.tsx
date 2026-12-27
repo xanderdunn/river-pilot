@@ -517,6 +517,9 @@ function ConnectStep({
   const keyed = preset.connect === 'key';
   const single = preset.providers.length === 1;
   const template = preset.providers[0];
+  // Claude Code: a local profile, selected by its config folder.
+  const google = template?.api === 'antigravity';
+  const program = google || template?.api === 'claude-code';
   const env = presetEnv(preset);
   const [key, setKey] = useState('');
   const [useEnv, setUseEnv] = useState(false);
@@ -572,8 +575,9 @@ function ConnectStep({
     name: custom ? serverName(baseUrl) : undefined,
   })[0]?.name;
   // One server is one provider: a local or custom one set up already is named, not added again.
-  const twin =
-    (custom || local) && address
+  const twin = program
+    ? providers.find((p) => p.api === template.api && p.baseUrl === address)
+    : (custom || local) && address
       ? providers.find((provider) => sameServer(provider.baseUrl, address))
       : keyed && useEnv
         ? providers.find(
@@ -583,7 +587,7 @@ function ConnectStep({
               sameServer(provider.baseUrl, next[0].baseUrl),
           )
         : undefined;
-  const invalidUrl = !!baseUrl.trim() && !isHttpUrl(baseUrl);
+  const invalidUrl = !program && !!baseUrl.trim() && !isHttpUrl(baseUrl);
   const ready =
     !twin &&
     !invalidUrl &&
@@ -728,7 +732,14 @@ function ConnectStep({
           />
         </label>
       )}
-      {local && (
+      {local && program && (
+        <p className="muted">
+          After adding {preset.name}, use Sign in under Settings → Providers. For a separate
+          account, choose an existing, dedicated {google ? 'home' : 'config'} folder under Advanced.
+          Enter its absolute path.
+        </p>
+      )}
+      {local && !program && (
         <p className="muted">
           River Pilot connects to {preset.name} at <code>{address}</code>.
         </p>
@@ -740,7 +751,8 @@ function ConnectStep({
       )}
       {twin && (
         <p className="add-provider-error" role="alert">
-          {hostOf(twin.baseUrl)} is set up already, as {twin.name || twin.id}.
+          {program ? preset.name : hostOf(twin.baseUrl)} is set up already, as{' '}
+          {twin.name || twin.id}.
         </p>
       )}
       {error &&
@@ -806,10 +818,12 @@ function ConnectStep({
           )}
           {!custom && single && (
             <label>
-              <span>Base URL</span>
+              <span>
+                {google ? 'Antigravity home folder' : program ? 'Claude config folder' : 'Base URL'}
+              </span>
               <input
                 ref={urlField}
-                aria-label="Provider base URL"
+                aria-label={program ? `${preset.name} config folder` : 'Provider base URL'}
                 placeholder={template.baseUrl}
                 value={baseUrl}
                 spellCheck={false}
@@ -842,7 +856,7 @@ function ConnectStep({
         {phase === 'checking' && (
           <span className="add-provider-checking" role="status">
             <span className="add-provider-spinner" aria-hidden="true" />
-            Checking {hostOf(next[0]?.baseUrl ?? '')}…
+            Checking {program ? preset.name : hostOf(next[0]?.baseUrl ?? '')}…
           </span>
         )}
         {custom && error?.checked && (

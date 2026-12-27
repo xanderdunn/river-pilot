@@ -64,6 +64,11 @@ pub enum Api {
     Interactions,
     /// `POST /chat/completions`.
     Chat,
+    /// The user's own installed Claude Code, run as the thread's whole agent
+    /// (`river_pilot_harness::claude_code`): `baseUrl` selects the Claude config folder.
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    Antigravity,
 }
 
 impl Api {
@@ -73,6 +78,8 @@ impl Api {
             Self::Messages => "Messages",
             Self::Interactions => "Interactions",
             Self::Chat => "Chat Completions",
+            Self::ClaudeCode => "Claude Code",
+            Self::Antigravity => "Antigravity",
         }
     }
 }
@@ -330,13 +337,26 @@ impl Provider {
             "providers: {:?} is not a valid provider id; use lowercase letters, digits and `-`",
             self.id
         );
-        let url = reqwest::Url::parse(&self.base_url)
-            .with_context(|| format!("providers.{}.baseUrl is not a URL", self.id))?;
-        ensure!(
-            matches!(url.scheme(), "http" | "https"),
-            "providers.{}.baseUrl must be an http or https URL",
-            self.id
-        );
+        if matches!(self.api, Api::ClaudeCode | Api::Antigravity) {
+            ensure!(
+                self.base_url == "default" || std::path::Path::new(&self.base_url).is_absolute(),
+                "Choose default or an absolute profile folder for providers.{}",
+                self.id
+            );
+            ensure!(
+                self.credential == Credential::None,
+                "providers.{}: the CLI manages sign-in and takes no API key",
+                self.id
+            );
+        } else {
+            let url = reqwest::Url::parse(&self.base_url)
+                .with_context(|| format!("providers.{}.baseUrl is not a URL", self.id))?;
+            ensure!(
+                matches!(url.scheme(), "http" | "https"),
+                "providers.{}.baseUrl must be an http or https URL",
+                self.id
+            );
+        }
         for dialect in std::iter::once(&self.dialect).chain(self.owner_dialects.values()) {
             ensure!(
                 !river_pilot_harness::item::ReasoningSource::reserved(&dialect.reasoning_scope),

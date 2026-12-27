@@ -1752,6 +1752,21 @@ impl Agent {
         stored: Stored,
     ) -> Result<Handle> {
         let model = shape.model.clone();
+        if let Some((provider, id)) = crate::provider::split(&config.providers, &model)
+            && matches!(
+                provider.api,
+                crate::provider::Api::ClaudeCode | crate::provider::Api::Antigravity
+            )
+        {
+            let (profile, id) = (
+                (
+                    provider.api == crate::provider::Api::Antigravity,
+                    provider.base_url.clone(),
+                ),
+                id.to_owned(),
+            );
+            return self.start_claude_code(core, thread, epoch, config, shape, stored, profile, id);
+        }
         config.validate_context_window(&model, thread.context_window)?;
         let window = shape.window;
         let published = thread.published.is_some();
@@ -1954,6 +1969,64 @@ impl Agent {
             external_team,
         );
         runtime.spawn(EXTERNAL_SCOPE.scope((external_team, shape.hosted_session.clone()), fwd));
+        Ok(handle)
+    }
+
+    /// Starts a session for `thread` on the user's installed Claude Code
+    /// (`crate::claude_code`), which runs the whole turn itself: its own
+    /// tools, permissions and compaction.
+    #[expect(clippy::too_many_arguments)]
+    fn start_claude_code(
+        self: &Arc<Self>,
+        core: &Core,
+        thread: &Thread,
+        epoch: u64,
+        config: &crate::config::Config,
+        shape: &TurnShape,
+        stored: Stored,
+        profile: (bool, String),
+        model: String,
+    ) -> Result<Handle> {
+        anyhow::ensure!(
+            !shape.external_team,
+            "Claude Code cannot take another team's turns; pick another model for this thread"
+        );
+        let read_only = thread.published.is_some()
+            || crate::memory_agent::is_agent(thread)
+            || stored
+                .session_profile
+                .as_ref()
+                .is_some_and(|profile| profile.read_only);
+        let window = shape.window;
+        let trigger = compaction_budget(thread, window, config).trigger();
+        let (events_tx, events_rx) = mpsc::channel(512);
+        let runtime = core.runtime();
+        let entered = runtime.enter();
+        let handle = crate::claude_code::spawn(
+            core,
+            crate::claude_code::Start {
+                thread_id: thread.id.clone(),
+                cwd: PathBuf::from(&thread.cwd),
+                google: profile.0,
+                profile: profile.1,
+                model,
+                instructions: thread.instructions.clone(),
+                read_only,
+                history: stored.history.active,
+            },
+            events_tx,
+        );
+        drop(entered);
+        runtime.spawn(forward_with(
+            core.clone(),
+            thread.id.clone(),
+            handle.session(),
+            epoch,
+            window,
+            trigger,
+            events_rx,
+            false,
+        ));
         Ok(handle)
     }
 

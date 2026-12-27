@@ -39,6 +39,10 @@ vi.mock('../src/api', () => ({ act: vi.fn(), backend: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
     native.calls.push([command, args]);
+    if (command === 'local_plan') {
+      if (args?.login) return [];
+      return [{ label: 'Weekly', remaining: args?.google ? 42 : 0, reset: null }];
+    }
     if (command === 'vendor_sign_ins') return ['openai', 'anthropic'];
     const account = String(args?.account);
     const status = (native.statuses[account] ??= signedOut());
@@ -2134,4 +2138,28 @@ it('cancels a pending addProvider sheet open when the user searches Settings bef
   presetsReady.settle(PRESETS);
   await settle();
   expect(sheet()).toBeNull();
+});
+
+it('signs in and checks limits for the selected local account only', async () => {
+  await show({
+    providers: own([
+      { ...keyed('one', 'Claude', 'none'), api: 'claude-code', baseUrl: 'default' },
+      { ...keyed('two', 'Google', 'none'), api: 'antigravity', baseUrl: '/private/google' },
+    ]),
+  });
+  const plans = [...container.querySelectorAll('section')].filter((el) =>
+    el.querySelector(':scope > div > strong')?.textContent?.includes('Plan limits'),
+  );
+  const calls = () => native.calls.filter(([method]) => method === 'local_plan');
+  expect(calls()).toHaveLength(0);
+  await click(button('Sign in', plans[1]));
+  expect(calls().map(([, args]) => args)).toEqual([
+    { profile: '/private/google', google: true, login: true },
+    { profile: '/private/google', google: true, login: false },
+  ]);
+  expect(plans[1].textContent).toContain('42% left');
+  expect(plans[0].querySelector('progress')).toBeNull();
+  await click(button('Check limits', plans[0]));
+  expect(plans[0].textContent).toContain('0% left');
+  expect(plans[1].textContent).toContain('42% left');
 });
