@@ -1776,7 +1776,7 @@ impl Agent {
             let id = if google {
                 crate::providers::antigravity_model(provider, id, &shape.effort)
             } else {
-                id.to_owned()
+                crate::claude_code::cli_model(id).to_owned()
             };
             return self.start_claude_code(core, thread, epoch, config, shape, stored, profile, id);
         }

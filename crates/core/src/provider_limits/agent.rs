@@ -38,7 +38,7 @@ async fn models(core: &Core) -> Result<Value> {
     let config = core.state.config.lock().clone();
     let list = crate::app::picker_models(&config, &core.state.catalog, false).await?;
     let rows = |key: &str| list[key].as_array().into_iter().flatten();
-    let models: Vec<&Value> = rows("models").map(|model| &model["id"]).collect();
+    let models: Vec<Value> = rows("models").map(agent_model).collect();
     let accounts = &core.state.catalog.accounts;
     let blocked = |row: &Value| {
         let mut providers = config.providers.iter();
@@ -53,4 +53,23 @@ async fn models(core: &Core) -> Result<Value> {
         .map(|(row, why)| json!({"provider": row["providerName"], "reason": why}))
         .collect();
     Ok(json!({"models": models, "unavailable": unavailable}))
+}
+
+fn agent_model(row: &Value) -> Value {
+    let mut model = json!({"id": row["id"]});
+    if let Some(name) = row["displayName"].as_str() {
+        model["displayName"] = json!(name);
+    }
+    model
+}
+
+#[test]
+fn agent_sees_the_routable_id_and_name_without_account_metadata() {
+    let row = json!({"id":"team/opus", "displayName":"Opus Preview", "owner":"private", "endpoint":"local"});
+    assert_eq!(
+        agent_model(&row),
+        json!({"id":"team/opus","displayName":"Opus Preview"})
+    );
+    let row = json!({"id":"other/opus", "owner":"private"});
+    assert_eq!(agent_model(&row), json!({"id":"other/opus"}));
 }

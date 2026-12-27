@@ -141,6 +141,15 @@ pub struct ProfileInfo {
     pub usage: serde_json::Value,
 }
 
+// The CLI usually lists only the rolling alias for the current Opus.
+// Keep the explicit selection usable when the CLI moves it to a standalone row.
+const OPUS_ID: &str = "opus-5.6";
+const OPUS_CLI_ID: &str = "claude-opus-5-6";
+
+pub(crate) fn cli_model(id: &str) -> &str {
+    if id == OPUS_ID { OPUS_CLI_ID } else { id }
+}
+
 fn profile_info(output: &[u8]) -> Result<ProfileInfo> {
     use serde_json::Value;
     let mut init = Value::Null;
@@ -164,13 +173,17 @@ fn profile_info(output: &[u8]) -> Result<ProfileInfo> {
     }
     use river_pilot_harness::responses::ModelEntry;
     let mut models = Vec::<ModelEntry>::new();
-    let mut model_names = std::collections::BTreeMap::new();
+    let mut add = |model: ModelEntry| {
+        if !models.iter().any(|known| known.id == model.id) {
+            models.push(model);
+        }
+    };
+
     for entry in init["models"].as_array().into_iter().flatten() {
         if let Some(id) = entry["value"]
             .as_str()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            && !models.iter().any(|known| known.id == id)
         {
             let mut model = ModelEntry {
                 id: id.to_owned(),
@@ -180,18 +193,30 @@ fn profile_info(output: &[u8]) -> Result<ProfileInfo> {
                     .map(str::to_owned),
                 ..ModelEntry::default()
             };
-            if let Some(name) = &model.display_name {
-                model_names.insert(id.to_owned(), name.clone());
-            }
+
             model.chat.efforts = entry["supportedEffortLevels"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|value| value.as_str().map(str::to_owned))
                 .collect();
-            models.push(model);
+            if id == OPUS_CLI_ID {
+                model.id = OPUS_ID.to_owned();
+            }
+            if id == "opus" && entry["resolvedModel"] == OPUS_CLI_ID {
+                let mut pinned = model.clone();
+                pinned.id = OPUS_ID.to_owned();
+                pinned.display_name = Some("Opus 5.6".to_owned());
+                model.display_name = Some("Opus 5.6 (alias)".to_owned());
+                add(pinned);
+            }
+            add(model);
         }
     }
+    let model_names = models
+        .iter()
+        .filter_map(|m| Some((m.id.clone(), m.display_name.clone()?)))
+        .collect();
     // The usage tier can be shared by multiple marketed plans.
     let plan = init["account"]["subscriptionType"]
         .as_str()
@@ -274,6 +299,42 @@ mod profile_tests {
         );
         assert_eq!(profile.model_names["claude-fable-example[1m]"], "Fable");
         assert!(profile.usage.is_null());
+    }
+
+    fn profile_with_models(models: serde_json::Value) -> ProfileInfo {
+        let record = serde_json::json!({
+            "type": "control_response",
+            "response": {"request_id":"initialize", "subtype":"success","response":{"models":models}}
+        });
+        profile_info(record.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn explicit_opus_runs_the_resolved_cli_model_and_keeps_its_efforts() {
+        let profile = profile_with_models(serde_json::json!([
+            {"value":"default","resolvedModel":"claude-opus-5-6"},
+            {"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["medium","max"]},
+            {"value":"claude-opus-5-6","displayName":"Opus 5.6"}
+        ]));
+        let routes: Vec<_> = profile.models.iter().map(|m| cli_model(&m.id)).collect();
+        assert_eq!(
+            routes.iter().filter(|s| **s == "claude-opus-5-6").count(),
+            1
+        );
+        assert!(routes.contains(&"opus"));
+        let pinned = profile.models.iter().find(|m| m.id == "opus-5.6").unwrap();
+        assert_eq!(cli_model(&pinned.id), "claude-opus-5-6");
+        assert_eq!(pinned.chat.efforts, ["medium", "max"]);
+        assert_ne!(profile.model_names["opus"], profile.model_names["opus-5.6"]);
+    }
+
+    #[test]
+    fn opus_label_alone_does_not_advertise_an_unavailable_version() {
+        let profile = profile_with_models(serde_json::json!([
+            {"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-5"}
+        ]));
+        assert_eq!(profile.models.len(), 1);
+        assert_eq!(cli_model(&profile.models[0].id), "opus");
     }
 
     #[test]
