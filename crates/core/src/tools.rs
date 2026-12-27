@@ -380,7 +380,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition {
         name: READ_PROVIDERS,
         operation: READ_PROVIDERS,
-        description: "Read what the user's model providers allow them on this computer. view=limits: for each signed-in provider that reports usage limits, the percentage left in each window and when it resets; windows is empty when it sets no limit and null when it could not be read. view=models: the IDs of the models the user can use, and any provider that listed none, with why.",
+        description: "Read what the user's model providers allow them on this computer. view=limits: for each signed-in provider that reports usage limits, the percentage left in each window and when it resets; windows is empty when it sets no limit and null when it could not be read. view=models: available models with id and optional displayName, and any provider that listed none, with why. Use the exact id for warp.spawn. Prefer a versioned id over a rolling alias when a specific version is requested.",
         class: Class::Read,
         schema: schema::<crate::provider_limits::agent::ReadProviders>,
     },

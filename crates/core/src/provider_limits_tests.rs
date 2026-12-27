@@ -197,7 +197,8 @@ async fn an_agent_reads_what_is_left_and_nothing_of_the_account() -> Result<()> 
         models["models"]
             .as_array()
             .unwrap()
-            .contains(&json!(listed)),
+            .iter()
+            .any(|m| m["id"] == listed),
         "{models}"
     );
     assert!(!models.to_string().contains("access-"), "{models}");

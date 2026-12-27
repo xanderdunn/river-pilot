@@ -536,6 +536,9 @@ read-only summary through `account_limits` without account identifiers.
 
 An agent can ask River Pilot how much of your usage limits is left, as
 percentages and reset times, and which models you can use (`read_providers`).
+Each model lists its provider-qualified ID and, when available, its display name.
+For example, when Claude Code reports Opus 5.6, an agent can choose
+`claude-code/opus-5.6` for that version or `claude-code/opus` to follow the alias.
 It gets no amounts of money, no account name and no key.
 
 River Pilot keeps its own sign-ins and keys from agents: the sessions of the
