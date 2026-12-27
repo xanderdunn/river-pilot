@@ -4611,8 +4611,8 @@ function ModelButtonContent({
   const own = useOwnModels(config, !host && unavailable);
   const list = host ? loaded : own;
   const name = useMemo(() => {
-    const served = list?.models.find((entry) => entry.id === model)?.model;
-    return modelName(served ?? model.slice(model.indexOf('/') + 1));
+    const entry = list?.models.find((entry) => entry.id === model);
+    return entry?.displayName ?? modelName(entry?.model ?? model.slice(model.indexOf('/') + 1));
   }, [list, model]);
   // No provider of this computer lists a model, and the host says none serves the thread's:
   // the chip asks for one, and the menu it opens offers the user's own provider (`Palette`).

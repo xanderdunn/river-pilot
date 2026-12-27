@@ -1464,6 +1464,15 @@ pub(crate) async fn list_models_until(
                 "owner": entry.owned_by,
                 "efforts": dialect.efforts,
             });
+            if matches!(
+                provider.api,
+                crate::provider::Api::Antigravity | crate::provider::Api::ClaudeCode
+            ) {
+                model["efforts"] = json!(entry.chat.efforts);
+            }
+            if let Some(name) = &entry.display_name {
+                model["displayName"] = json!(name);
+            }
             if dialect.open_router {
                 if dialect.efforts.is_empty() {
                     model["efforts"] = json!(entry.chat.efforts);

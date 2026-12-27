@@ -13,4 +13,4 @@ api = "antigravity"
 baseUrl = "default"
 credential = "none"
 [providers.models]
-fixed = ["default", "gemini-4-neon-high", "gemini-4-neon-xhigh"]
+fixed = ["default", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]

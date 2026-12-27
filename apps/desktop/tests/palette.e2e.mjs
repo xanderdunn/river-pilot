@@ -305,6 +305,13 @@ describe('Model selection confirmation', () => {
     await browser.refresh();
     await $('.status-bar').waitForExist();
     await $('[aria-label="Model"]').click();
+    await $('.quick-model [role="option"]').waitForDisplayed();
+    assert.deepEqual(
+      await browser.execute(() =>
+        [...document.querySelectorAll('.quick-model [role="option"] strong')].map((el) => el.title),
+      ),
+      ['openai/gpt-5.5', 'openai/gpt-5.5-mini'],
+    );
     await openFullPicker();
     await search().waitForDisplayed();
     assert.equal(await star('openai/gpt-5.5').getAttribute('aria-pressed'), 'true');

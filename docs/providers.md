@@ -189,8 +189,10 @@ made takes its own `efforts` for every model.
 
 The composer names the thread's model and reasoning effort; the context
 window follows only when you chose one other than the model's default.
-Click it for a short list: the five models you used last, the thread's own
-first and checked, or the latest models while you have used none. Clicking
+Click it to see only the models you starred that this host lists, in the
+order you starred them. If none are available, the menu shows up to five
+recent models, starting with the current model and filling empty slots
+with newer models. Search always covers the full catalog. Clicking
 one switches the thread at once, and dragging the slider under them sets
 the effort. The list stays open so you can set both, and closes on Escape
 or a click outside it. **All** opens the full model picker (`⌘/`), where
@@ -215,7 +217,11 @@ Install Claude Code (`claude`) or Google Antigravity CLI (`agy`) on the Mac
 that will run the thread. In **Settings → Providers → Add provider**, choose
 **Claude Code** or **Antigravity** under **Run on this computer**. The
 connection check runs the installed program. Claude Code supplies its current
-model IDs through the CLI, including any context suffix. A model appearing
+model IDs through the CLI, including any context suffix. The picker shows
+the current name and effort levels Claude Code reports for each alias.
+Antigravity variants such as `gemini-4-neon-low` and `gemini-4-neon-high`
+share a single model row. The effort slider selects the corresponding CLI
+model ID from the levels configured for that profile. A model appearing
 in that list does not confirm your subscription can use it. After saving,
 expand the provider in **Settings → Providers** and click **Sign in** to
 start the CLI's browser login. Signing in to Claude Desktop alone doesn't

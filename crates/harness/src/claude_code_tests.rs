@@ -89,6 +89,7 @@ fn settings(program: &Path, cwd: &Path, home: Option<PathBuf>) -> Settings {
         google: false,
         program: program.display().to_string(),
         model: "opus".to_owned(),
+        effort: "high".to_owned(),
         instructions: "Answer briefly.".to_owned(),
         read_only: false,
         keep_alive: Duration::from_secs(60),
@@ -425,6 +426,7 @@ fn read_only_threads_start_in_plan_mode() {
     settings.model = "default".to_owned();
     let args = claude_code::arguments(&settings, "s", true);
     assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]));
+    assert!(args.windows(2).any(|w| w == ["--effort", "high"]));
     assert!(args.windows(2).any(|w| w == ["--resume", "s"]));
     assert!(!args.contains(&"--model".to_owned()));
 }

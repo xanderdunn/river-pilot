@@ -535,6 +535,7 @@ pub async fn list_models(
         .filter_map(|model| {
             Some(crate::responses::ModelEntry {
                 id: model["id"].as_str()?.to_owned(),
+                display_name: None,
                 owned_by: model["owned_by"].as_str().map(str::to_owned),
                 chat: crate::responses::ChatCapabilities::from_listing(model),
                 max_request_bytes,

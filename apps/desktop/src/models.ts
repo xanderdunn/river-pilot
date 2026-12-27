@@ -234,7 +234,7 @@ export function modelParts(
   id: string,
 ): { name: string; maker?: string; provider?: string } {
   const model = list?.models.find((entry) => entry.id === id);
-  const served = model?.model ?? id;
+  const served = model?.displayName ?? model?.model ?? id;
   const slash = served.lastIndexOf('/');
   const split =
     slash > 0 ? { maker: served.slice(0, slash), name: served.slice(slash + 1) } : { name: served };
@@ -352,6 +352,7 @@ export function rankModels(
             score(query, model.id),
             model.model ? score(query, model.model) : 0,
             score(query, modelName(model.model ?? model.id)),
+            model.displayName ? score(query, model.displayName) : 0,
           ),
         }))
         .filter((entry) => entry.score > 0)

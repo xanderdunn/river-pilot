@@ -89,6 +89,7 @@ pub(crate) struct Start {
     pub profile: String,
     pub google: bool,
     pub model: String,
+    pub effort: String,
     pub instructions: String,
     pub read_only: bool,
     pub history: Vec<river_pilot_harness::Item>,
@@ -106,6 +107,7 @@ pub(crate) fn spawn(
         program: if start.google { "agy" } else { "claude" }.to_owned(),
         google: start.google,
         model: start.model,
+        effort: start.effort,
         instructions: start.instructions,
         read_only: start.read_only,
         keep_alive: KEEP_ALIVE,
@@ -132,7 +134,7 @@ pub(crate) fn spawn(
 /// The small part of the local CLI's control responses that Pilot needs.
 /// Never return the CLI's full initialization or account record to the webview.
 pub struct ProfileInfo {
-    pub models: Vec<String>,
+    pub models: Vec<river_pilot_harness::responses::ModelEntry>,
     pub model_names: std::collections::BTreeMap<String, String>,
     pub signed_out: bool,
     pub plan: Option<String>,
@@ -160,19 +162,34 @@ fn profile_info(output: &[u8]) -> Result<ProfileInfo> {
     if init.is_null() {
         bail!("Claude Code did not return its profile.");
     }
-    let mut models = Vec::new();
+    use river_pilot_harness::responses::ModelEntry;
+    let mut models = Vec::<ModelEntry>::new();
     let mut model_names = std::collections::BTreeMap::new();
     for entry in init["models"].as_array().into_iter().flatten() {
         if let Some(id) = entry["value"]
             .as_str()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            && !models.iter().any(|known| known == id)
+            && !models.iter().any(|known| known.id == id)
         {
-            models.push(id.to_owned());
-            if let Some(name) = entry["displayName"].as_str() {
-                model_names.insert(id.to_owned(), name.to_owned());
+            let mut model = ModelEntry {
+                id: id.to_owned(),
+                display_name: entry["displayName"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned),
+                ..ModelEntry::default()
+            };
+            if let Some(name) = &model.display_name {
+                model_names.insert(id.to_owned(), name.clone());
             }
+            model.chat.efforts = entry["supportedEffortLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect();
+            models.push(model);
         }
     }
     // The usage tier can be shared by multiple marketed plans.
@@ -239,10 +256,22 @@ mod profile_tests {
 
     #[test]
     fn reports_models_without_implying_login_and_preserves_context_suffixes() {
-        let profile = profile_info(br#"{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"account":{"tokenSource":"none"},"models":[{"value":"default"},{"value":"claude-fable-example[1m]","displayName":"Fable"},{"value":"default"},{}]}}}
+        let profile = profile_info(br#"{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"account":{"tokenSource":"none"},"models":[{"value":"default","displayName":"Opus Preview","supportedEffortLevels":["medium","high"]},{"value":"claude-fable-example[1m]","displayName":"Fable"},{"value":"default"},{}]}}}
 {"type":"control_response","response":{"request_id":"get_usage","subtype":"success","response":{"rate_limits":null}}}"#).unwrap();
         assert!(profile.signed_out);
-        assert_eq!(profile.models, ["default", "claude-fable-example[1m]"]);
+        assert_eq!(
+            profile.models[0].display_name.as_deref(),
+            Some("Opus Preview")
+        );
+        assert_eq!(profile.models[0].chat.efforts, ["medium", "high"]);
+        assert_eq!(
+            profile
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["default", "claude-fable-example[1m]"]
+        );
         assert_eq!(profile.model_names["claude-fable-example[1m]"], "Fable");
         assert!(profile.usage.is_null());
     }

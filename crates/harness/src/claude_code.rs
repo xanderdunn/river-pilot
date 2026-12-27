@@ -64,6 +64,7 @@ pub struct Settings {
     /// `haiku`), a full model name, or `default` for Claude Code's own
     /// choice.
     pub model: String,
+    pub effort: String,
     /// The thread's own instructions, added to Claude Code's system prompt.
     pub instructions: String,
     /// Starts Claude Code in plan mode, which changes nothing.
@@ -156,6 +157,12 @@ pub fn arguments(settings: &Settings, session: &str, resume: bool) -> Vec<String
     if !settings.model.is_empty() && settings.model != "default" {
         args.push("--model".to_owned());
         args.push(settings.model.clone());
+    }
+    if matches!(
+        settings.effort.as_str(),
+        "low" | "medium" | "high" | "xhigh" | "max"
+    ) {
+        args.extend(["--effort".into(), settings.effort.clone()]);
     }
     // Otherwise the user's own Claude Code settings decide what it may do.
     if settings.read_only {
