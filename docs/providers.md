@@ -14,8 +14,8 @@ Open **Settings → Providers → Add provider** and pick one:
   most vendors' models with one key.
 - **Custom**: any OpenAI-compatible server, by its base URL and key.
 - **A server on this machine**: Ollama or LM Studio.
-- **A sign-in**, when your build includes one: a ChatGPT plan, a Claude
-  account, or an OAuth account of your own ([below](#oauth-sign-in)).
+- **Claude Code** runs locally with the selected [Claude profile](#claude-code).
+- **A sign-in**, when your build includes one, for a ChatGPT plan or an [OAuth account of your own](#oauth-sign-in).
 
 River Pilot checks the provider by listing its models before it saves it, and the
 models appear in the model picker (`⌘/`). Any number of providers can stand
@@ -208,6 +208,30 @@ resolved model. This keeps nicknames out of the favorites list.
 `⌘⇧/` (⌘?, `mod+shift+?`) cycles through only favorites, wrapping
 to the first after the last; with no favorites it does nothing. Cycling preserves
 supported effort and context settings and does not change a running or waiting thread.
+
+## Claude Code
+
+Install Claude Code and run `claude auth login` to sign in with your Claude plan.
+In **Settings → Providers → Add provider**, choose **Claude Code**. Leave
+the config folder at `default` to use your usual Claude Code profile.
+
+To add a second account, sign in separately from a terminal.
+
+```sh
+CLAUDE_CONFIG_DIR="$HOME/.claude-second" claude auth login
+echo "$HOME/.claude-second"
+```
+
+Add Claude Code again, give it a distinct name, and enter the absolute path
+printed above under **Advanced → Claude config folder**. Pick that provider
+in a new thread. Each process gets the selected profile for login and session
+history. The provider check verifies the CLI starts. It does not check the plan.
+
+Claude Code handles the entire turn, including tools and permissions. Configure
+permissions in the selected profile before starting a thread. River Pilot
+stores the conversation locally. Changing providers can carry prior messages
+into a new session, so use a fresh thread to keep account contexts separate.
+This integration provides no quota meter or automatic account switching.
 
 ## ChatGPT sign-in
 

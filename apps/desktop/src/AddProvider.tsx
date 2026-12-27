@@ -517,6 +517,8 @@ function ConnectStep({
   const keyed = preset.connect === 'key';
   const single = preset.providers.length === 1;
   const template = preset.providers[0];
+  // Claude Code: a local profile, selected by its config folder.
+  const program = template?.api === 'claude-code';
   const env = presetEnv(preset);
   const [key, setKey] = useState('');
   const [useEnv, setUseEnv] = useState(false);
@@ -583,7 +585,7 @@ function ConnectStep({
               sameServer(provider.baseUrl, next[0].baseUrl),
           )
         : undefined;
-  const invalidUrl = !!baseUrl.trim() && !isHttpUrl(baseUrl);
+  const invalidUrl = !program && !!baseUrl.trim() && !isHttpUrl(baseUrl);
   const ready =
     !twin &&
     !invalidUrl &&
@@ -728,7 +730,14 @@ function ConnectStep({
           />
         </label>
       )}
-      {local && (
+      {local && program && (
+        <p className="muted">
+          Sign in with <code>claude auth login</code> for the default account. For another account,
+          set its absolute config folder under Advanced and use the same folder as{' '}
+          <code>CLAUDE_CONFIG_DIR</code> when signing in.
+        </p>
+      )}
+      {local && !program && (
         <p className="muted">
           River Pilot connects to {preset.name} at <code>{address}</code>.
         </p>
@@ -740,7 +749,8 @@ function ConnectStep({
       )}
       {twin && (
         <p className="add-provider-error" role="alert">
-          {hostOf(twin.baseUrl)} is set up already, as {twin.name || twin.id}.
+          {program ? preset.name : hostOf(twin.baseUrl)} is set up already, as{' '}
+          {twin.name || twin.id}.
         </p>
       )}
       {error &&
@@ -806,10 +816,10 @@ function ConnectStep({
           )}
           {!custom && single && (
             <label>
-              <span>Base URL</span>
+              <span>{program ? 'Claude config folder' : 'Base URL'}</span>
               <input
                 ref={urlField}
-                aria-label="Provider base URL"
+                aria-label={program ? `${preset.name} config folder` : 'Provider base URL'}
                 placeholder={template.baseUrl}
                 value={baseUrl}
                 spellCheck={false}
@@ -842,7 +852,7 @@ function ConnectStep({
         {phase === 'checking' && (
           <span className="add-provider-checking" role="status">
             <span className="add-provider-spinner" aria-hidden="true" />
-            Checking {hostOf(next[0]?.baseUrl ?? '')}…
+            Checking {program ? preset.name : hostOf(next[0]?.baseUrl ?? '')}…
           </span>
         )}
         {custom && error?.checked && (

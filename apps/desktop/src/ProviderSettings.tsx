@@ -59,6 +59,7 @@ export const API_LABELS: Record<ProviderApi, string> = {
   messages: 'Messages',
   interactions: 'Interactions',
   chat: 'Chat Completions',
+  'claude-code': 'Claude Code',
 };
 
 /** The presets the host offered last, shown at once while it is asked again. */
@@ -610,7 +611,7 @@ export function ProviderSettings({
                     />
                   </label>
                 ),
-                credential: (!account || keyBacked(account)) && (
+                credential: provider.api !== 'claude-code' && (!account || keyBacked(account)) && (
                   <label data-search={`providers.${provider.id}.credential`}>
                     <span>Key</span>
                     <CredentialField
@@ -628,9 +629,12 @@ export function ProviderSettings({
                   // A group's providers each have their own base URL, set by its
                   // preset, which one field could not tell apart.
                   <label data-search={`providers.${provider.id}.baseUrl`}>
-                    <span>Base URL</span>
+                    {/* Claude Code's `baseUrl` selects a local profile. */}
+                    <span>
+                      {provider.api === 'claude-code' ? 'Claude config folder' : 'Base URL'}
+                    </span>
                     <Field
-                      label={`${provider.id} base URL`}
+                      label={`${provider.id} ${provider.api === 'claude-code' ? 'config folder' : 'base URL'}`}
                       saved={savedOf(provider.id)?.baseUrl}
                       value={provider.baseUrl}
                       disabled={saving}
