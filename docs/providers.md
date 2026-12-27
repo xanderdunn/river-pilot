@@ -14,7 +14,7 @@ Open **Settings → Providers → Add provider** and pick one:
   most vendors' models with one key.
 - **Custom**: any OpenAI-compatible server, by its base URL and key.
 - **A server on this machine**: Ollama or LM Studio.
-- **Claude Code** runs locally with the selected [Claude profile](#claude-code).
+- **Claude Code** and **Antigravity** run locally with [CLI profiles](#local-cli-profiles).
 - **A sign-in**, when your build includes one, for a ChatGPT plan or an [OAuth account of your own](#oauth-sign-in).
 
 River Pilot checks the provider by listing its models before it saves it, and the
@@ -209,29 +209,45 @@ resolved model. This keeps nicknames out of the favorites list.
 to the first after the last; with no favorites it does nothing. Cycling preserves
 supported effort and context settings and does not change a running or waiting thread.
 
-## Claude Code
+## Local CLI profiles
 
-Install Claude Code and run `claude auth login` to sign in with your Claude plan.
-In **Settings → Providers → Add provider**, choose **Claude Code**. Leave
-the config folder at `default` to use your usual Claude Code profile.
+Install Claude Code (`claude`) or Google Antigravity CLI (`agy`) on the Mac
+that will run the thread. In **Settings → Providers → Add provider**, choose
+**Claude Code** or **Antigravity** under **Run on this computer**. The
+connection check runs the installed program with `--version`. After saving,
+click **Sign in** beside the profile in **Settings → Providers** to start the
+CLI's browser login. For an existing login, click **Check limits** instead.
 
-To add a second account, sign in separately from a terminal.
+The default profile uses the CLI's normal sign-in. For another account,
+create a private folder outside your repositories, add the provider again,
+and enter the folder's absolute path under **Advanced** before signing in.
+Use a different folder and a recognizable name for each account.
 
-```sh
-CLAUDE_CONFIG_DIR="$HOME/.claude-second" claude auth login
-echo "$HOME/.claude-second"
-```
+- Claude Code uses the folder as `CLAUDE_CONFIG_DIR`.
+- Antigravity uses the folder as `HOME` and stores the login in files there
+  to avoid sharing a system keyring entry. Keep this folder private. It also
+  becomes the home directory of tools run by that CLI.
 
-Add Claude Code again, give it a distinct name, and enter the absolute path
-printed above under **Advanced → Claude config folder**. Pick that provider
-in a new thread. Each process gets the selected profile for login and session
-history. The provider check verifies the CLI starts. It does not check the plan.
+**Check limits** runs a Claude Code usage control request or
+`agy usage --json` for the selected profile. The readings are snapshots
+of remaining percentages and reset times. Missing limits are unknown.
+No accounts rotate automatically. CLI profile controls run on the desktop
+machine and are intended for local threads.
 
-Claude Code handles the entire turn, including tools and permissions. Configure
-permissions in the selected profile before starting a thread. River Pilot
-stores the conversation locally. Changing providers can carry prior messages
-into a new session, so use a fresh thread to keep account contexts separate.
-This integration provides no quota meter or automatic account switching.
+### Delegate to a CLI profile
+
+Use a River-native parent, for example a ChatGPT thread. Ask it to list
+available providers and models, prepare separate Git worktrees, then use
+`warp` with `op: "spawn"` for each child. Supply the full provider/model ID
+and the absolute path of that child's worktree as `cwd`. Review the proposed
+paths and models at the approval prompt. The parent receives the replies and
+can accept completed work with `finish`.
+
+The local agents use their own tools and permissions. They do not expose
+River's native delegation tools as parents. Antigravity returns the final
+answer without a live tool trace. River Pilot records the thread locally,
+and the CLIs can save their own histories. Switching providers can carry
+prior messages into a new session. Use fresh threads to separate contexts.
 
 ## ChatGPT sign-in
 

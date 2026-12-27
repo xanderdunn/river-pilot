@@ -1344,8 +1344,9 @@ export interface ModelList {
   providers?: string[];
 }
 
-/** `claude-code` runs the user's installed Claude Code; its `baseUrl` names the program. */
-export type ProviderApi = 'responses' | 'messages' | 'interactions' | 'chat' | 'claude-code';
+/** `claude-code` runs the user's installed Claude Code; local CLI providers use `baseUrl` for their profile directory. */
+export type ProviderApi =
+  'responses' | 'messages' | 'interactions' | 'chat' | 'claude-code' | 'antigravity';
 
 /** A place models run (`crates/core/src/provider.rs`). */
 export interface ProviderConfig {

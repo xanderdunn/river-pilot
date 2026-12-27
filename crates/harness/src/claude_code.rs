@@ -55,6 +55,7 @@ pub type SignedIn = Arc<dyn Fn(bool) + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub google: bool,
     pub thread_id: String,
     pub cwd: PathBuf,
     /// The program to run: `claude` along PATH, or a path to it.
@@ -69,9 +70,8 @@ pub struct Settings {
     pub read_only: bool,
     /// How long an idle Claude Code process is kept for the next message.
     pub keep_alive: Duration,
-    /// Where Claude Code keeps its sessions: `CLAUDE_CONFIG_DIR`, else
-    /// `~/.claude`. Read only to learn whether the thread's session exists.
-    pub claude_home: Option<PathBuf>,
+    /// Explicit CLI account directory. Leave the user's normal login alone for the default.
+    pub profile_dir: Option<PathBuf>,
 }
 
 /// Claude Code's session id for `thread_id`: a UUID made from it, the same
@@ -119,6 +119,26 @@ fn session_exists(home: &Path, session: &str) -> bool {
 
 /// The command-line arguments for one Claude Code process.
 pub fn arguments(settings: &Settings, session: &str, resume: bool) -> Vec<String> {
+    if settings.google {
+        let mut args = vec![
+            "--no-server".into(),
+            "--input-format".into(),
+            "stream-json".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--disable-slash-commands".into(),
+        ];
+        if settings.read_only {
+            args.extend(["--mode".into(), "plan".into()]);
+        }
+        if settings.model != "default" {
+            args.extend(["--model".into(), settings.model.clone()]);
+        }
+        if resume {
+            args.extend(["--conversation".into(), session.into()]);
+        }
+        return args;
+    }
     let mut args: Vec<String> = [
         "--print",
         "--input-format",
@@ -212,7 +232,11 @@ pub fn spawn(
     let (handle, driven) = Driven::new();
     tokio::spawn(async move {
         let mut session = Session {
-            session: session_id(&settings.thread_id),
+            session: if settings.google {
+                String::new()
+            } else {
+                session_id(&settings.thread_id)
+            },
             settings,
             history: Some(history),
             events,
@@ -424,12 +448,19 @@ impl Session {
                 }
             }
         }
-        let line = json!({
-            "type": "user",
-            "session_id": "",
-            "parent_tool_use_id": null,
-            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-        });
+        let line = if self.settings.google {
+            if self.session.is_empty() && !self.settings.instructions.is_empty() {
+                text = format!("{}\n\n{text}", self.settings.instructions);
+            }
+            json!({"event":"user","message":{"content":text}})
+        } else {
+            json!({
+                "type": "user",
+                "session_id": "",
+                "parent_tool_use_id": null,
+                "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+            })
+        };
         let written = match self.process.as_mut() {
             Some(process) => {
                 let mut bytes = line.to_string().into_bytes();
@@ -449,7 +480,7 @@ impl Session {
                 stderr.trim().to_owned()
             };
             self.emit(Event::Error(format!(
-                "Claude Code stopped unexpectedly: {detail}"
+                "Local CLI stopped unexpectedly: {detail}"
             )))
             .await;
             self.end_turn(Status::Failed).await;
@@ -459,13 +490,21 @@ impl Session {
     /// Starts Claude Code: resuming the thread's session when it has one,
     /// else a new one, with the thread's earlier conversation to carry in.
     async fn start(&mut self) -> Result<Option<String>> {
-        let home = self.settings.claude_home.clone();
+        let home = self
+            .settings
+            .profile_dir
+            .clone()
+            .or_else(default_claude_home);
         let session = self.session.clone();
-        let resume = tokio::task::spawn_blocking(move || {
-            home.is_some_and(|home| session_exists(&home, &session))
-        })
-        .await
-        .unwrap_or(false);
+        let resume = if self.settings.google {
+            !session.is_empty()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                home.is_some_and(|home| session_exists(&home, &session))
+            })
+            .await
+            .unwrap_or(false)
+        };
         let carried = if resume {
             self.history = None;
             None
@@ -477,21 +516,11 @@ impl Session {
         let mut command = crate::environment::grouped(&self.settings.program)
             .await
             .context("Finding Claude Code")?;
-        // Match transcript lookup to the account actually running this turn.
-        if let Some(dir) = &self.settings.claude_home {
-            command.env("CLAUDE_CONFIG_DIR", dir);
-        }
-        for key in [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_BASE_URL",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLAUDE_CODE_USE_FOUNDRY",
-        ] {
-            command.env_remove(key);
-        }
+        configure_account(
+            &mut command,
+            self.settings.google,
+            self.settings.profile_dir.as_deref(),
+        );
         command
             .args(arguments(&self.settings, &self.session, resume))
             .current_dir(&self.settings.cwd)
@@ -583,7 +612,7 @@ impl Session {
                 .or_else(|| (!stderr.trim().is_empty()).then(|| stderr.trim().to_owned()))
                 .unwrap_or_else(|| "it gave no reason".to_owned());
             self.emit(Event::Error(format!(
-                "Claude Code stopped unexpectedly: {detail}"
+                "Local CLI stopped unexpectedly: {detail}"
             )))
             .await;
         }
@@ -646,6 +675,38 @@ impl Session {
             debug!(thread_id = %self.settings.thread_id, "skipping a line Claude Code wrote that is not JSON");
             return Ok(());
         };
+        if self.settings.google {
+            if record["event"] == "result" && self.turn.is_some() {
+                self.deliver().await;
+                let result = &record["result"];
+                if let Some(id) = result["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+                    self.session = id.to_owned();
+                }
+                if result["status"] == "SUCCESS" {
+                    let id = format!("agy-{}", uuid::Uuid::new_v4());
+                    let Some(text) = result["response"].as_str() else {
+                        self.emit(Event::Error("Antigravity returned no reply.".into()))
+                            .await;
+                        self.end_turn(Status::Failed).await;
+                        return Ok(());
+                    };
+                    self.persist(assistant_message(id.clone(), text.to_owned()))
+                        .await?;
+                    if let Some(turn) = &mut self.turn {
+                        turn.reply = Some(id);
+                    }
+                    (self.signed_in)(true);
+                    self.end_turn(Status::Idle).await;
+                } else {
+                    let message = result["error"]
+                        .as_str()
+                        .unwrap_or("Antigravity could not complete the turn");
+                    self.emit(Event::Error(message.to_owned())).await;
+                    self.end_turn(Status::Failed).await;
+                }
+            }
+            return Ok(());
+        }
         // Subagents' own work stays inside the call that started them.
         if !record["parent_tool_use_id"].is_null() {
             return Ok(());
@@ -934,4 +995,39 @@ fn usage_of(usage: &Value) -> Option<Usage> {
         total_tokens: total,
         web_search_requests: 0,
     })
+}
+
+/// Apply the same account selection to the agent, login and usage checks.
+pub fn configure_account(
+    command: &mut crate::environment::Grouped,
+    google: bool,
+    profile: Option<&Path>,
+) {
+    if let Some(dir) = profile {
+        if google {
+            // The CLI's OS keyring entry is shared across homes. Keep a dedicated
+            // login inside each explicitly selected private directory.
+            command
+                .env("HOME", dir)
+                .env_remove("GEMINI_HOME")
+                .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+        } else {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
+    }
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "ANTIGRAVITY_DATA_DIR",
+    ] {
+        command.env_remove(key);
+    }
 }

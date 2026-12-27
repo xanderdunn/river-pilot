@@ -1753,9 +1753,18 @@ impl Agent {
     ) -> Result<Handle> {
         let model = shape.model.clone();
         if let Some((provider, id)) = crate::provider::split(&config.providers, &model)
-            && provider.api == crate::provider::Api::ClaudeCode
+            && matches!(
+                provider.api,
+                crate::provider::Api::ClaudeCode | crate::provider::Api::Antigravity
+            )
         {
-            let (profile, id) = (provider.base_url.clone(), id.to_owned());
+            let (profile, id) = (
+                (
+                    provider.api == crate::provider::Api::Antigravity,
+                    provider.base_url.clone(),
+                ),
+                id.to_owned(),
+            );
             return self.start_claude_code(core, thread, epoch, config, shape, stored, profile, id);
         }
         config.validate_context_window(&model, thread.context_window)?;
@@ -1975,7 +1984,7 @@ impl Agent {
         config: &crate::config::Config,
         shape: &TurnShape,
         stored: Stored,
-        profile: String,
+        profile: (bool, String),
         model: String,
     ) -> Result<Handle> {
         anyhow::ensure!(
@@ -1998,7 +2007,8 @@ impl Agent {
             crate::claude_code::Start {
                 thread_id: thread.id.clone(),
                 cwd: PathBuf::from(&thread.cwd),
-                profile,
+                google: profile.0,
+                profile: profile.1,
                 model,
                 instructions: thread.instructions.clone(),
                 read_only,

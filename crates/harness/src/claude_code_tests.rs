@@ -86,12 +86,13 @@ fn settings(program: &Path, cwd: &Path, home: Option<PathBuf>) -> Settings {
     Settings {
         thread_id: "thread-1".to_owned(),
         cwd: cwd.to_owned(),
+        google: false,
         program: program.display().to_string(),
         model: "opus".to_owned(),
         instructions: "Answer briefly.".to_owned(),
         read_only: false,
         keep_alive: Duration::from_secs(60),
-        claude_home: home,
+        profile_dir: home,
     }
 }
 
@@ -439,4 +440,47 @@ fn a_thread_another_model_began_carries_its_conversation() {
         claude_code::carried_history(&[Item::user_text("What is 2 + 2?"), answer]).unwrap();
     assert!(carried.contains("User: What is 2 + 2?\n\nAssistant: It is 4."));
     assert_eq!(claude_code::carried_history(&[]), None);
+}
+
+#[tokio::test]
+async fn antigravity_delivers_the_task_and_records_the_cli_response() {
+    let fake = fake(
+        r#"{"event":"result","result":{"status":"SUCCESS","conversation_id":"c1","response":"Found the regression."}}
+"#,
+        None,
+    );
+    let cwd = tempfile::TempDir::new().unwrap();
+    let home = tempfile::TempDir::new().unwrap();
+    let mut opts = settings(&fake.program, cwd.path(), Some(home.path().to_owned()));
+    let script = std::fs::read_to_string(&fake.program).unwrap().replace(
+        "$CLAUDE_CONFIG_DIR",
+        "$HOME/$AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    );
+    std::fs::write(&fake.program, script).unwrap();
+    opts.google = true;
+    opts.model = "gemini-test".into();
+    let (tx, rx) = mpsc::channel(256);
+    let mut events = acked(rx);
+    let handle = claude_code::spawn(opts, Vec::new(), tx, quiet().0);
+    handle.send(user("m1", "Review the patch")).await.unwrap();
+    let seen = turn(&mut events).await;
+    let profile = std::fs::read_to_string(fake._dir.path().join("profile")).unwrap();
+    assert_eq!(Path::new(&profile), home.path().join("1"));
+    let sent: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fake.stdin).unwrap()).unwrap();
+    assert_eq!(sent["event"], "user");
+    assert!(
+        sent["message"]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("Review the patch")
+    );
+    assert!(
+        std::fs::read_to_string(fake.args)
+            .unwrap()
+            .contains("--model\ngemini-test\n")
+    );
+    assert!(persisted(&seen).iter().any(|item| matches!(item,
+        Item::Message(m) if m.role == Role::Assistant && matches!(&m.content[0],
+        Content::OutputText {text, ..} if text == "Found the regression."))));
 }

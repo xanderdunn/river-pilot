@@ -20,8 +20,6 @@ use crate::app::Core;
 /// The Needs-you card shown while Claude Code is not signed in.
 pub const SIGN_IN_TITLE: &str = "Sign in to Claude Code";
 
-const SIGN_IN_TEXT: &str = "A thread runs on your Claude Code, which is not signed in on this computer. Open a terminal, run `claude`, type /login and sign in with your Claude account. Then send the thread's message again.";
-
 /// How long a found Claude Code is taken as still installed.
 const FOUND_FOR: Duration = Duration::from_secs(300);
 
@@ -36,8 +34,8 @@ static FOUND: LazyLock<Mutex<HashMap<String, Instant>>> =
 
 /// Fails unless `provider`'s Claude Code program runs here: what the
 /// provider check in Settings and the model picker report.
-pub async fn require_installed() -> Result<()> {
-    let program = "claude".to_owned();
+pub async fn require_installed(google: bool) -> Result<()> {
+    let program = if google { "agy" } else { "claude" }.to_owned();
     if FOUND
         .lock()
         .get(&program)
@@ -45,7 +43,13 @@ pub async fn require_installed() -> Result<()> {
     {
         return Ok(());
     }
+    let label = if google { "Antigravity" } else { "Claude Code" };
     let missing = || {
+        if google {
+            return anyhow::anyhow!(
+                "Antigravity (agy) is not installed on this computer. Install the Antigravity CLI and run agy login."
+            );
+        }
         anyhow::anyhow!(
             "Claude Code ({program}) is not installed on this computer. Install it from https://code.claude.com, then run `claude` and type /login to sign in."
         )
@@ -70,11 +74,11 @@ pub async fn require_installed() -> Result<()> {
             Ok(())
         }
         Ok(output) => bail!(
-            "Claude Code ({program}) did not start: `{program} --version` exited with {}",
+            "{label} ({program}) did not start: `{program} --version` exited with {}",
             output.status
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(missing()),
-        Err(error) => bail!("Claude Code ({program}) did not start: {error}"),
+        Err(error) => bail!("{label} ({program}) did not start: {error}"),
     }
 }
 
@@ -83,6 +87,7 @@ pub(crate) struct Start {
     pub thread_id: String,
     pub cwd: PathBuf,
     pub profile: String,
+    pub google: bool,
     pub model: String,
     pub instructions: String,
     pub read_only: bool,
@@ -98,23 +103,27 @@ pub(crate) fn spawn(
     let settings = claude_code::Settings {
         thread_id: start.thread_id,
         cwd: start.cwd,
-        program: "claude".to_owned(),
+        program: if start.google { "agy" } else { "claude" }.to_owned(),
+        google: start.google,
         model: start.model,
         instructions: start.instructions,
         read_only: start.read_only,
         keep_alive: KEEP_ALIVE,
-        claude_home: if start.profile == "default" {
-            claude_code::default_claude_home()
-        } else {
-            Some(PathBuf::from(start.profile))
-        },
+        profile_dir: (start.profile != "default").then(|| PathBuf::from(start.profile)),
     };
     let notified = core.clone();
+    let title = if start.google {
+        "Sign in to Antigravity"
+    } else {
+        SIGN_IN_TITLE
+    };
+    let text =
+        "Open Settings → Providers, sign in to the selected account, then resend your message.";
     let signed_in: claude_code::SignedIn = Arc::new(move |signed_in| {
         if signed_in {
-            crate::errors::withdraw(&notified, SIGN_IN_TITLE);
+            crate::errors::withdraw(&notified, title);
         } else {
-            crate::errors::needs_you(&notified, SIGN_IN_TITLE, SIGN_IN_TEXT);
+            crate::errors::needs_you(&notified, title, text);
         }
     });
     claude_code::spawn(settings, start.history, events, signed_in)

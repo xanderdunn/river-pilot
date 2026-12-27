@@ -68,6 +68,7 @@ pub enum Api {
     /// (`river_pilot_harness::claude_code`): `baseUrl` selects the Claude config folder.
     #[serde(rename = "claude-code")]
     ClaudeCode,
+    Antigravity,
 }
 
 impl Api {
@@ -78,6 +79,7 @@ impl Api {
             Self::Interactions => "Interactions",
             Self::Chat => "Chat Completions",
             Self::ClaudeCode => "Claude Code",
+            Self::Antigravity => "Antigravity",
         }
     }
 }
@@ -335,15 +337,15 @@ impl Provider {
             "providers: {:?} is not a valid provider id; use lowercase letters, digits and `-`",
             self.id
         );
-        if self.api == Api::ClaudeCode {
+        if matches!(self.api, Api::ClaudeCode | Api::Antigravity) {
             ensure!(
                 self.base_url == "default" || std::path::Path::new(&self.base_url).is_absolute(),
-                "Choose default or an absolute Claude config folder for providers.{}",
+                "Choose default or an absolute profile folder for providers.{}",
                 self.id
             );
             ensure!(
                 self.credential == Credential::None,
-                "providers.{}: Claude Code signs in on its own (`claude`, then /login); it takes no credential",
+                "providers.{}: the CLI manages sign-in and takes no API key",
                 self.id
             );
         } else {

@@ -403,7 +403,7 @@ fn preset_routes() -> Vec<Route> {
             preset
                 .providers
                 .iter()
-                .filter(|provider| provider.api != Api::ClaudeCode)
+                .filter(|provider| !matches!(provider.api, Api::ClaudeCode | Api::Antigravity))
                 .flat_map(move |provider| {
                     std::iter::once(None)
                         .chain(
@@ -855,7 +855,7 @@ fn cut(api: Api, body: &str) -> Cut {
     let list = match api {
         Api::Responses | Api::Interactions => "input",
         Api::Messages | Api::Chat => "messages",
-        Api::ClaudeCode => unreachable!("Claude Code sends no wire requests"),
+        Api::ClaudeCode | Api::Antigravity => unreachable!("Claude Code sends no wire requests"),
     };
     let fields: serde_json::Map<String, Value> = serde_json::from_str(body).unwrap();
     assert!(
@@ -908,7 +908,7 @@ fn cut(api: Api, body: &str) -> Cut {
         Api::Responses | Api::Interactions | Api::Chat => {
             entries.iter().map(|entry| entry.get().to_owned()).collect()
         }
-        Api::ClaudeCode => unreachable!("Claude Code sends no wire requests"),
+        Api::ClaudeCode | Api::Antigravity => unreachable!("Claude Code sends no wire requests"),
     };
     Cut { head, entries }
 }
@@ -1075,10 +1075,12 @@ fn every_provider_s_requests_keep_their_cached_prefix_and_cache_signals() {
     }
     // A model a preset names, as its recommendation or one it serves
     // without listing, fails here until a row of one of its routes has it.
-    for preset in presets()
-        .iter()
-        .filter(|preset| preset.providers.iter().all(|p| p.api != Api::ClaudeCode))
-    {
+    for preset in presets().iter().filter(|preset| {
+        preset
+            .providers
+            .iter()
+            .all(|p| !matches!(p.api, Api::ClaudeCode | Api::Antigravity))
+    }) {
         let named = std::iter::once(&preset.recommended_model)
             .chain(
                 preset
@@ -1184,7 +1186,7 @@ fn check_usage(api: Api, usage: &Usage, what: &str) {
         }
         Api::Interactions => assert_eq!(usage.cached_input_tokens, INTERACTIONS_CACHED, "{what}"),
         Api::Chat => assert_eq!(usage.cached_input_tokens, CHAT_CACHED, "{what}"),
-        Api::ClaudeCode => unreachable!("Claude Code sends no wire requests"),
+        Api::ClaudeCode | Api::Antigravity => unreachable!("Claude Code sends no wire requests"),
     }
 }
 
@@ -1324,7 +1326,9 @@ fn check(
             Api::Messages => "/v1/messages",
             Api::Interactions => "/v1/interactions",
             Api::Chat => "/v1/chat/completions",
-            Api::ClaudeCode => unreachable!("Claude Code sends no wire requests"),
+            Api::ClaudeCode | Api::Antigravity => {
+                unreachable!("Claude Code sends no wire requests")
+            }
         };
         assert_eq!(request.path, path, "{what}");
         previous = Some(now);
@@ -1561,7 +1565,7 @@ fn compaction_preserves_tool_choice_only_for_open_weights_and_keeps_prefix_byte_
                                 "{what}: {compact_body}"
                             );
                         }
-                        Api::ClaudeCode => unreachable!("Claude Code sends no wire requests"),
+                        Api::ClaudeCode | Api::Antigravity => unreachable!("Claude Code sends no wire requests"),
                     }
                 }
             }

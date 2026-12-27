@@ -518,7 +518,8 @@ function ConnectStep({
   const single = preset.providers.length === 1;
   const template = preset.providers[0];
   // Claude Code: a local profile, selected by its config folder.
-  const program = template?.api === 'claude-code';
+  const google = template?.api === 'antigravity';
+  const program = google || template?.api === 'claude-code';
   const env = presetEnv(preset);
   const [key, setKey] = useState('');
   const [useEnv, setUseEnv] = useState(false);
@@ -574,8 +575,9 @@ function ConnectStep({
     name: custom ? serverName(baseUrl) : undefined,
   })[0]?.name;
   // One server is one provider: a local or custom one set up already is named, not added again.
-  const twin =
-    (custom || local) && address
+  const twin = program
+    ? providers.find((p) => p.api === template.api && p.baseUrl === address)
+    : (custom || local) && address
       ? providers.find((provider) => sameServer(provider.baseUrl, address))
       : keyed && useEnv
         ? providers.find(
@@ -732,9 +734,9 @@ function ConnectStep({
       )}
       {local && program && (
         <p className="muted">
-          Sign in with <code>claude auth login</code> for the default account. For another account,
-          set its absolute config folder under Advanced and use the same folder as{' '}
-          <code>CLAUDE_CONFIG_DIR</code> when signing in.
+          After adding {preset.name}, use Sign in under Settings → Providers. For a separate
+          account, choose an existing, dedicated {google ? 'home' : 'config'} folder under Advanced.
+          Enter its absolute path.
         </p>
       )}
       {local && !program && (
@@ -816,7 +818,9 @@ function ConnectStep({
           )}
           {!custom && single && (
             <label>
-              <span>{program ? 'Claude config folder' : 'Base URL'}</span>
+              <span>
+                {google ? 'Antigravity home folder' : program ? 'Claude config folder' : 'Base URL'}
+              </span>
               <input
                 ref={urlField}
                 aria-label={program ? `${preset.name} config folder` : 'Provider base URL'}

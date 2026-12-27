@@ -1,3 +1,4 @@
+import { LocalPlan } from './LocalPlan';
 import { openWebUrl, safeWebUrl } from './openLink';
 import {
   useEffect,
@@ -60,6 +61,7 @@ export const API_LABELS: Record<ProviderApi, string> = {
   interactions: 'Interactions',
   chat: 'Chat Completions',
   'claude-code': 'Claude Code',
+  antigravity: 'Antigravity',
 };
 
 /** The presets the host offered last, shown at once while it is asked again. */
@@ -559,6 +561,11 @@ export function ProviderSettings({
     <>
       <SettingsGroup>
         {toolbar ? createPortal(tools, toolbar) : tools}
+        {saved
+          .filter((p) => p.api === 'claude-code' || p.api === 'antigravity')
+          .map((p) => (
+            <LocalPlan key={p.id + '-' + p.baseUrl} provider={p} />
+          ))}
         {groups.length === 0 ? (
           <div className="provider-empty">
             <p role="status">No providers yet. Add one to choose models for your threads.</p>
@@ -611,30 +618,36 @@ export function ProviderSettings({
                     />
                   </label>
                 ),
-                credential: provider.api !== 'claude-code' && (!account || keyBacked(account)) && (
-                  <label data-search={`providers.${provider.id}.credential`}>
-                    <span>Key</span>
-                    <CredentialField
-                      provider={provider}
-                      saved={savedOf(provider.id)?.credential}
-                      disabled={saving}
-                      edit={(credential) =>
-                        stage(changed(index, { credential, tokenId: undefined }))
-                      }
-                      commit={(credential) => update(index, { credential, tokenId: undefined })}
-                    />
-                  </label>
-                ),
+                credential: provider.api !== 'antigravity' &&
+                  provider.api !== 'claude-code' &&
+                  (!account || keyBacked(account)) && (
+                    <label data-search={`providers.${provider.id}.credential`}>
+                      <span>Key</span>
+                      <CredentialField
+                        provider={provider}
+                        saved={savedOf(provider.id)?.credential}
+                        disabled={saving}
+                        edit={(credential) =>
+                          stage(changed(index, { credential, tokenId: undefined }))
+                        }
+                        commit={(credential) => update(index, { credential, tokenId: undefined })}
+                      />
+                    </label>
+                  ),
                 advanced: group.length === 1 && (
                   // A group's providers each have their own base URL, set by its
                   // preset, which one field could not tell apart.
                   <label data-search={`providers.${provider.id}.baseUrl`}>
                     {/* Claude Code's `baseUrl` selects a local profile. */}
                     <span>
-                      {provider.api === 'claude-code' ? 'Claude config folder' : 'Base URL'}
+                      {provider.api === 'antigravity'
+                        ? 'Antigravity home folder'
+                        : provider.api === 'claude-code'
+                          ? 'Claude config folder'
+                          : 'Base URL'}
                     </span>
                     <Field
-                      label={`${provider.id} ${provider.api === 'claude-code' ? 'config folder' : 'base URL'}`}
+                      label={`${provider.id} ${provider.api === 'antigravity' || provider.api === 'claude-code' ? 'config folder' : 'base URL'}`}
                       saved={savedOf(provider.id)?.baseUrl}
                       value={provider.baseUrl}
                       disabled={saving}

@@ -1119,6 +1119,7 @@ where
             update_status,
             launch_committed,
             vendor_sign_ins,
+            crate::plan_usage::local_plan,
             extension_metadata,
             #[cfg(river_pilot_chatgpt_sign_in)]
             chatgpt_status,
