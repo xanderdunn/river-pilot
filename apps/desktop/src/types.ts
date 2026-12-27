@@ -1306,6 +1306,8 @@ export interface ModelOption extends ModelGroup {
   id: string;
   /** The model id its provider serves. */
   model?: string;
+  /** Current name reported by a provider for a model alias. */
+  displayName?: string;
   provider?: string;
   providerName?: string;
   api: ProviderApi;

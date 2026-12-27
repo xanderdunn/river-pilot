@@ -119,6 +119,19 @@ impl TurnShape {
         catalog: &crate::providers::Catalog,
     ) -> Self {
         self.window = catalog.session_window(config, &self.model, self.window);
+        if let Some((provider, id)) = crate::provider::split(&config.providers, &self.model)
+            && provider.api == crate::provider::Api::ClaudeCode
+            && let Some(chat) = catalog.known_chat(provider, id)
+            && !chat.efforts.contains(&self.effort)
+        {
+            self.effort = chat
+                .efforts
+                .iter()
+                .find(|level| *level == "high")
+                .or_else(|| chat.efforts.last())
+                .cloned()
+                .unwrap_or_default();
+        }
         self
     }
 
@@ -1758,13 +1771,13 @@ impl Agent {
                 crate::provider::Api::ClaudeCode | crate::provider::Api::Antigravity
             )
         {
-            let (profile, id) = (
-                (
-                    provider.api == crate::provider::Api::Antigravity,
-                    provider.base_url.clone(),
-                ),
-                id.to_owned(),
-            );
+            let google = provider.api == crate::provider::Api::Antigravity;
+            let profile = (google, provider.base_url.clone());
+            let id = if google {
+                crate::providers::antigravity_model(provider, id, &shape.effort)
+            } else {
+                id.to_owned()
+            };
             return self.start_claude_code(core, thread, epoch, config, shape, stored, profile, id);
         }
         config.validate_context_window(&model, thread.context_window)?;
@@ -2010,6 +2023,7 @@ impl Agent {
                 google: profile.0,
                 profile: profile.1,
                 model,
+                effort: shape.effort.clone(),
                 instructions: thread.instructions.clone(),
                 read_only,
                 history: stored.history.active,

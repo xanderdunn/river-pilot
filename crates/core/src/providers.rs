@@ -1182,12 +1182,13 @@ impl Catalog {
 
     /// Catalog metadata is advisory. Never wait for a refresh (or start a
     /// network request) on the path that starts a turn on a named model.
-    fn known_chat(
+    pub(crate) fn known_chat(
         &self,
         provider: &Provider,
         id: &str,
     ) -> Option<river_pilot_harness::responses::ChatCapabilities> {
-        if !provider.open_router() || !provider.lists_models() {
+        if !(provider.open_router() || provider.api == Api::ClaudeCode) || !provider.lists_models()
+        {
             return None;
         }
         let slot = self.listings.lock().get(&listing_key(provider)).cloned()?;
@@ -1318,14 +1319,7 @@ impl Catalog {
     async fn fetch(&self, provider: &Provider) -> Result<Vec<ModelEntry>> {
         if provider.api == Api::ClaudeCode {
             let info = crate::claude_code::query(&provider.base_url, false).await?;
-            return Ok(info
-                .models
-                .into_iter()
-                .map(|id| ModelEntry {
-                    id,
-                    ..ModelEntry::default()
-                })
-                .collect());
+            return Ok(info.models);
         }
         let retry = RetryPolicy::default();
         let endpoint = provider.endpoint();
@@ -2418,6 +2412,34 @@ fn seat_models(text: &str) -> Result<Vec<ModelEntry>> {
         .collect())
 }
 
+/// Antigravity serves each effort as its own model. Group only siblings
+/// configured on this profile, leaving custom ids and single variants alone.
+fn antigravity_levels(provider: &Provider, base: &str) -> Vec<&'static str> {
+    let fixed = &provider.models.fixed;
+    if fixed.iter().any(|id| id == base) {
+        return Vec::new();
+    }
+    ["low", "medium", "high", "xhigh"]
+        .into_iter()
+        .filter(|level| fixed.contains(&format!("{base}-{level}")))
+        .collect()
+}
+
+pub(crate) fn antigravity_model(provider: &Provider, id: &str, effort: &str) -> String {
+    let levels = antigravity_levels(provider, id);
+    if levels.len() < 2 {
+        return id.to_owned();
+    }
+    let level = if levels.contains(&effort) {
+        effort
+    } else if levels.contains(&"high") {
+        "high"
+    } else {
+        levels[levels.len() - 1]
+    };
+    format!("{id}-{level}")
+}
+
 /// The models `provider` offers from `listing`: those its filters keep,
 /// and its fixed models, which come first where the provider names no
 /// listing of its own (`seat_listing_url`).
@@ -2453,11 +2475,21 @@ fn offered(provider: &Provider, listing: Vec<ModelEntry>) -> Vec<ModelEntry> {
         &provider.models.fixed
     };
     for id in fixed {
-        if !models.iter().any(|entry| entry.id == *id) {
-            models.push(ModelEntry {
-                id: id.clone(),
-                ..ModelEntry::default()
-            });
+        let mut entry = ModelEntry {
+            id: id.clone(),
+            ..ModelEntry::default()
+        };
+        if provider.api == Api::Antigravity
+            && let Some((base, level)) = id.rsplit_once('-')
+        {
+            let levels = antigravity_levels(provider, base);
+            if levels.len() > 1 && levels.contains(&level) {
+                entry.id = base.to_owned();
+                entry.chat.efforts = levels.into_iter().map(str::to_owned).collect();
+            }
+        }
+        if !models.iter().any(|known| known.id == entry.id) {
+            models.push(entry);
         }
     }
     for entry in rest {

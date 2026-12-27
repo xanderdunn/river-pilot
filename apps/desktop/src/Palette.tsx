@@ -649,22 +649,38 @@ export function Palette({
         listed.has(row.model.id) &&
         (query || recency(row) < history.length || !older.has(row.model.id)),
     );
-    // The models used last lead; with none, or too few, the latest of each provider follow.
-    if (!query) {
+    // Stars define the short list in the order chosen. Search always covers the catalog.
+    const byId = new Map(matches.map((row) => [row.model.id, row]));
+    const starred = query ? [] : favorites.flatMap((id) => byId.get(id) ?? []);
+    if (!query && !starred.length) {
       matches.sort((a, b) => recency(a) - recency(b));
       // A model chosen by searching takes the last place, so its check shows.
       const active = matches.findIndex((row) => row.model.id === current);
       if (active >= 5) matches[4] = matches[active];
     }
-    return (query ? matches : matches.slice(0, 5)).map((row) => ({
+    const shown = query ? matches : starred.length ? starred : matches.slice(0, 5);
+    return shown.map((row) => ({
       ...row,
       group: '',
       section: '',
       source: row.source ?? row.model.providerName ?? row.model.provider,
     }));
-  }, [quick, ranked, openedOn, usedAtOpen, chosen, catalogModels, query, older, current]);
-  const rowName = (row: Row) =>
-    modelName(row.model.model && row.bare ? row.model.model : row.model.id);
+  }, [
+    quick,
+    ranked,
+    openedOn,
+    usedAtOpen,
+    chosen,
+    catalogModels,
+    query,
+    older,
+    current,
+    favorites,
+  ]);
+  const rowName = ({ model, bare }: Row) =>
+    bare && model.displayName
+      ? model.displayName
+      : modelName(model.model && bare ? model.model : model.id);
   const sharedNames = new Set<string>();
   if (quick) {
     const seen = new Set<string>();
@@ -1120,7 +1136,7 @@ export function Palette({
               <div className="palette-list">
                 <ul id="model-options" role="listbox" aria-label="Models">
                   {rows.map((row, index) => {
-                    const { model, group, section, bare } = row;
+                    const { model, group, section } = row;
                     // The composer's list names a provider only to tell two rows apart.
                     const source = quick && !sharedNames.has(rowName(row)) ? undefined : row.source;
                     const reason = unserved(model.id);
@@ -1153,9 +1169,7 @@ export function Palette({
                         >
                           {/* Under its group's heading, or beside its group's name, a model shows
                     the id its provider serves. */}
-                          <strong title={model.id}>
-                            {modelName(model.model && bare ? model.model : model.id)}
-                          </strong>
+                          <strong title={model.id}>{rowName(row)}</strong>
                           {/* The thread's own model joins the note beside it with a dot; with no
                     note, a dot alone would read as one left out. */}
                           {!quick &&

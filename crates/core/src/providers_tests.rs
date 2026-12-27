@@ -9864,3 +9864,48 @@ fn a_saved_claude_profile_follows_the_cli_catalog() {
         ["opus", "fable[1m]"]
     );
 }
+
+#[test]
+fn antigravity_groups_configured_efforts_and_dispatches_the_selected_variant() {
+    let mut provider = Provider::new("work", Api::Antigravity, "default", Credential::None);
+    provider.models.fixed = [
+        "gemini-example-high",
+        "gemini-example-xhigh",
+        "gemini-example-low",
+        "gemini-example-medium",
+        "gemini-example-preview",
+        "solo-high",
+        "orchestrator",
+    ]
+    .map(String::from)
+    .to_vec();
+    let entries = offered(&provider, vec![]);
+    assert_eq!(
+        entries.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        [
+            "gemini-example",
+            "gemini-example-preview",
+            "solo-high",
+            "orchestrator"
+        ]
+    );
+    assert_eq!(entries[0].chat.efforts, ["low", "medium", "high", "xhigh"]);
+    for level in &entries[0].chat.efforts {
+        assert_eq!(
+            antigravity_model(&provider, &entries[0].id, level),
+            format!("gemini-example-{level}")
+        );
+    }
+    assert_eq!(
+        antigravity_model(&provider, "gemini-example", "max"),
+        "gemini-example-high"
+    );
+    assert_eq!(
+        antigravity_model(&provider, "solo-high", "medium"),
+        "solo-high"
+    );
+    assert_eq!(
+        antigravity_model(&provider, "orchestrator", "high"),
+        "orchestrator"
+    );
+}

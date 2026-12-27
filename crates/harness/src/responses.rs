@@ -140,6 +140,8 @@ pub struct Request {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelEntry {
     pub id: String,
+    /// Provider label for an alias. Requests still use the original id.
+    pub display_name: Option<String>,
     pub owned_by: Option<String>,
     pub chat: ChatCapabilities,
     /// The most bytes a request to this list's server may have

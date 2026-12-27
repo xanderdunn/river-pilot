@@ -884,3 +884,64 @@ it('shows pending and failed saves, retains the draft, and lets the user retry',
   expect(choose).toHaveBeenLastCalledWith('gpt-5.5', 'low', 400_000, expect.anything());
   expect(close).toHaveBeenCalledOnce();
 });
+
+it('keeps the quick menu to listed stars, with alias search and effort on the chosen model', async () => {
+  const ids = ['one/astra', 'two/opus', 'three/gemini-4-neon'];
+  localStorage.setItem('river-pilot-favorite-models', JSON.stringify([...ids, 'offline/gone']));
+  vi.mocked(backend).mockResolvedValue({
+    providers: ['three', 'one', 'two'],
+    models: [
+      { id: 'one/old', model: 'old', provider: 'one', api: 'responses' },
+      { id: ids[0], model: 'astra', provider: 'one', api: 'responses' },
+      {
+        id: ids[1],
+        model: 'opus',
+        displayName: 'Opus Preview',
+        provider: 'two',
+        api: 'claude-code',
+        efforts: ['high', 'max'],
+      },
+      {
+        id: ids[2],
+        model: 'gemini-4-neon',
+        provider: 'three',
+        api: 'antigravity',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    ],
+    errors: [],
+  });
+  await act(async () => {
+    root.render(
+      <DaemonCapabilities.Provider value={['host_models']}>
+        <Palette
+          host="cli-favorites"
+          config={defaultConfig}
+          current="one/old"
+          currentEffort="high"
+          currentWindow={null}
+          recent={['one/old']}
+          used={['one/old', ids[2]]}
+          anchor={new DOMRect()}
+          choose={choose}
+          close={close}
+        />
+      </DaemonCapabilities.Provider>,
+    );
+  });
+  const shown = () =>
+    [...container.querySelectorAll<HTMLElement>('[role="option"] strong')].map((el) => el.title);
+  expect(shown()).toEqual(ids);
+  await search('old');
+  expect(shown()).toEqual(['one/old']);
+  await search('Preview');
+  expect(shown()).toEqual([ids[1]]);
+  expect(option(ids[1]).textContent).toContain('Opus Preview');
+  await search('');
+  await act(async () => option(ids[2]).click());
+  await act(async () => button('Extra High').click());
+  expect(choose).toHaveBeenLastCalledWith(ids[2], 'xhigh', null, expect.anything());
+  expect(shown()).toEqual(ids);
+  await act(async () => button('All').click());
+  expect(option('one/old')).toBeDefined();
+});

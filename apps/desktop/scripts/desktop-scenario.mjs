@@ -435,7 +435,7 @@ baseUrl = "default"
 credential = "none"
 
 [providers.models]
-fixed = ${google ? '["gemini-neon"]' : '["opus", "sonnet", "haiku", "default"]'}
+fixed = ${google ? '["gemini-4-neon-medium", "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-low"]' : '["opus", "sonnet", "haiku", "default"]'}
 `,
     );
   }
