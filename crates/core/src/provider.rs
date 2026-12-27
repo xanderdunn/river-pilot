@@ -132,6 +132,12 @@ impl ModelSource {
 }
 
 impl Provider {
+    /// Claude Code supplies its own catalog, including for profiles saved
+    /// when the desktop copied a static list into the provider settings.
+    pub(crate) fn lists_models(&self) -> bool {
+        self.api == Api::ClaudeCode || self.models.listed()
+    }
+
     /// A provider with no preset and the default dialect.
     pub fn new(id: &str, api: Api, base_url: impl Into<String>, credential: Credential) -> Self {
         Self {

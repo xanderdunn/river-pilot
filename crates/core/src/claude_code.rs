@@ -128,3 +128,131 @@ pub(crate) fn spawn(
     });
     claude_code::spawn(settings, start.history, events, signed_in)
 }
+
+/// The small part of the local CLI's control responses that Pilot needs.
+/// Never return the CLI's full initialization or account record to the webview.
+pub struct ProfileInfo {
+    pub models: Vec<String>,
+    pub model_names: std::collections::BTreeMap<String, String>,
+    pub signed_out: bool,
+    pub plan: Option<String>,
+    pub usage: serde_json::Value,
+}
+
+fn profile_info(output: &[u8]) -> Result<ProfileInfo> {
+    use serde_json::Value;
+    let mut init = Value::Null;
+    let mut usage = Value::Null;
+    for line in output.split(|b| *b == b'\n') {
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let response = &record["response"];
+        if record["type"] != "control_response" || response["subtype"] != "success" {
+            continue;
+        }
+        match response["request_id"].as_str() {
+            Some("initialize") => init = response["response"].clone(),
+            Some("get_usage") => usage = response["response"].clone(),
+            _ => {}
+        }
+    }
+    if init.is_null() {
+        bail!("Claude Code did not return its profile.");
+    }
+    let mut models = Vec::new();
+    let mut model_names = std::collections::BTreeMap::new();
+    for entry in init["models"].as_array().into_iter().flatten() {
+        if let Some(id) = entry["value"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            && !models.iter().any(|known| known == id)
+        {
+            models.push(id.to_owned());
+            if let Some(name) = entry["displayName"].as_str() {
+                model_names.insert(id.to_owned(), name.to_owned());
+            }
+        }
+    }
+    // The usage tier can be shared by multiple marketed plans.
+    let plan = init["account"]["subscriptionType"]
+        .as_str()
+        .or_else(|| usage["subscription_type"].as_str())
+        .map(str::to_owned);
+    let signed_out = init["account"]["tokenSource"] == "none"
+        && plan.is_none()
+        && !usage["rate_limits"].is_object();
+    Ok(ProfileInfo {
+        models,
+        model_names,
+        signed_out,
+        plan,
+        usage: usage["rate_limits"].take(),
+    })
+}
+
+/// SDK control messages only. Never start a user turn or load a project's tools.
+pub async fn query(profile: &str, include_usage: bool) -> Result<ProfileInfo> {
+    use river_pilot_harness::environment::{self, Leftovers};
+    use std::io::{Seek, Write};
+    let dir = (profile != "default").then(|| std::path::Path::new(profile));
+    if dir.is_some_and(|path| !path.is_absolute() || !path.is_dir()) {
+        bail!("Choose an existing absolute Claude config folder.");
+    }
+    let mut command = environment::grouped("claude").await?;
+    claude_code::configure_account(&mut command, false, dir);
+    let cwd = tempfile::tempdir()?;
+    let mut input = tempfile::tempfile()?;
+    for kind in std::iter::once("initialize").chain(include_usage.then_some("get_usage")) {
+        let request = serde_json::json!({"type":"control_request","request_id":kind,"request":{"subtype":kind}});
+        writeln!(input, "{request}")?;
+    }
+    input.rewind()?;
+    command
+        .current_dir(cwd.path())
+        .args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ])
+        .stdin(input);
+    let out = command
+        .output(Some(Duration::from_secs(25)), Leftovers::Kill)
+        .await?;
+    if !out.status.success() {
+        bail!("Claude Code could not read its profile.");
+    }
+    profile_info(&out.stdout)
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn reports_models_without_implying_login_and_preserves_context_suffixes() {
+        let profile = profile_info(br#"{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"account":{"tokenSource":"none"},"models":[{"value":"default"},{"value":"claude-fable-example[1m]","displayName":"Fable"},{"value":"default"},{}]}}}
+{"type":"control_response","response":{"request_id":"get_usage","subtype":"success","response":{"rate_limits":null}}}"#).unwrap();
+        assert!(profile.signed_out);
+        assert_eq!(profile.models, ["default", "claude-fable-example[1m]"]);
+        assert_eq!(profile.model_names["claude-fable-example[1m]"], "Fable");
+        assert!(profile.usage.is_null());
+    }
+
+    #[test]
+    fn reads_plan_and_usage_even_when_replies_arrive_out_of_order() {
+        let profile = profile_info(br#"{"type":"control_response","response":{"request_id":"get_usage","subtype":"success","response":{"subscription_type":"max","rate_limits":{"five_hour":{"utilization":72}}}}}
+{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"account":{"subscriptionType":"Claude Ultra"}}}}"#).unwrap();
+        assert!(!profile.signed_out);
+        assert_eq!(profile.plan.as_deref(), Some("Claude Ultra"));
+        assert_eq!(profile.usage["five_hour"]["utilization"], 72);
+    }
+}

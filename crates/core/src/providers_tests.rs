@@ -9841,3 +9841,26 @@ async fn a_saved_listing_proves_a_model_in_use_and_picks_none() {
     // One that never answered proves nothing.
     assert_eq!(Catalog::default().in_use(&config).await, None);
 }
+
+#[test]
+fn a_saved_claude_profile_follows_the_cli_catalog() {
+    let mut provider = Provider::new("personal", Api::ClaudeCode, "default", Credential::None);
+    provider.models.fixed = vec!["opus".into(), "old-alias".into()];
+    let entries = offered(
+        &provider,
+        ["opus", "fable[1m]"]
+            .into_iter()
+            .map(|id| ModelEntry {
+                id: id.to_owned(),
+                ..ModelEntry::default()
+            })
+            .collect(),
+    );
+    assert_eq!(
+        entries
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
+        ["opus", "fable[1m]"]
+    );
+}

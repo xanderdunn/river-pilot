@@ -214,9 +214,14 @@ supported effort and context settings and does not change a running or waiting t
 Install Claude Code (`claude`) or Google Antigravity CLI (`agy`) on the Mac
 that will run the thread. In **Settings → Providers → Add provider**, choose
 **Claude Code** or **Antigravity** under **Run on this computer**. The
-connection check runs the installed program with `--version`. After saving,
-click **Sign in** beside the profile in **Settings → Providers** to start the
-CLI's browser login. For an existing login, click **Check limits** instead.
+connection check runs the installed program. Claude Code supplies its current
+model IDs through the CLI, including any context suffix. A model appearing
+in that list does not confirm your subscription can use it. After saving,
+expand the provider in **Settings → Providers** and click **Sign in** to
+start the CLI's browser login. Signing in to Claude Desktop alone doesn't
+confirm a Claude Code login. If your browser doesn't open, **Retry sign-in**
+restarts that profile's login. **View models** pairs the CLI's model IDs
+with the display names it reports for the selected profile.
 
 The default profile uses the CLI's normal sign-in. For another account,
 create a private folder outside your repositories, add the provider again,
@@ -228,9 +233,12 @@ Use a different folder and a recognizable name for each account.
   to avoid sharing a system keyring entry. Keep this folder private. It also
   becomes the home directory of tools run by that CLI.
 
-**Check limits** runs a Claude Code usage control request or
-`agy usage --json` for the selected profile. The readings are snapshots
-of remaining percentages and reset times. Missing limits are unknown.
+Opening **Providers** reads each saved local profile's plan limits through
+a Claude Code usage control request or `agy usage --json`. The badge shows
+the remaining allowance. Expand a row for reset times and any model-specific
+limits the CLI reports. Click **Check limits** for a new reading or use
+**Refresh providers** to refresh all models and limits. Missing readings
+are unknown. These checks do not send a model prompt.
 No accounts rotate automatically. CLI profile controls run on the desktop
 machine and are intended for local threads.
 

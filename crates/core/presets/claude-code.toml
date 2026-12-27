@@ -27,7 +27,3 @@ api = "claude-code"
 # Use the current Claude profile or an absolute CLAUDE_CONFIG_DIR.
 baseUrl = "default"
 credential = "none"
-
-# Claude Code's own model aliases; `default` leaves the choice to it.
-[providers.models]
-fixed = ["opus", "sonnet", "haiku", "default"]
