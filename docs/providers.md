@@ -238,7 +238,10 @@ a Claude Code usage control request or `agy usage --json`. The badge shows
 the remaining allowance. Expand a row for reset times and any model-specific
 limits the CLI reports. Click **Check limits** for a new reading or use
 **Refresh providers** to refresh all models and limits. Missing readings
-are unknown. These checks do not send a model prompt.
+are unknown. Antigravity reports the plan name through the Agent Client
+Protocol and the usage windows through its CLI. The plan name can omit
+the usage multiplier shown in Google One. The compact Gemini badge shows
+the five-hour and weekly allowances. These checks do not send a model prompt.
 No accounts rotate automatically. CLI profile controls run on the desktop
 machine and are intended for local threads.
 

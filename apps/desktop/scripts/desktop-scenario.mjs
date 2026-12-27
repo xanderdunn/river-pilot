@@ -411,26 +411,31 @@ try {
   env.RIVER_PILOT_TEST_MODEL_URL = `http://127.0.0.1:${fake.port}/v1`;
   if (process.env.RIVER_PILOT_STARTUP_FAILURE !== 'config-watcher')
     await appendFile(join(root, 'data', 'config', 'config.toml'), fixtureProviders(fake.port));
-  if (process.env.RIVER_PILOT_TEST_SPEC.endsWith('/claude-plan.e2e.mjs')) {
+  const providerTest = basename(process.env.RIVER_PILOT_TEST_SPEC);
+  if (providerTest === 'claude-plan.e2e.mjs' || providerTest === 'antigravity-plan.e2e.mjs') {
+    const google = providerTest === 'antigravity-plan.e2e.mjs';
+    const program = google ? 'agy' : 'claude';
+    const id = google ? 'antigravity' : 'claude-code';
     const bin = join(root, 'bin');
     await mkdir(bin);
-    const cli = join(bin, 'claude');
-    await copyFile(resolve('tests/fake-claude.mjs'), cli);
+    if (google) await mkdir(join(isolated.HOME, '.gemini'));
+    const cli = join(bin, program);
+    await copyFile(resolve(`tests/fake-${program}.mjs`), cli);
     await chmod(cli, 0o755);
     env.PATH = bin + ':' + env.PATH;
     await appendFile(
       join(root, 'data', 'config', 'config.toml'),
       `
 [[providers]]
-id = "claude-code"
-name = "Claude Code"
-preset = "claude-code"
-api = "claude-code"
+id = "${id}"
+name = "${google ? 'Antigravity' : 'Claude Code'}"
+preset = "${id}"
+api = "${id}"
 baseUrl = "default"
 credential = "none"
 
 [providers.models]
-fixed = ["opus", "sonnet", "haiku", "default"]
+fixed = ${google ? '["gemini-neon"]' : '["opus", "sonnet", "haiku", "default"]'}
 `,
     );
   }
