@@ -301,13 +301,21 @@ mod profile_tests {
         assert!(profile.usage.is_null());
     }
 
+    fn profile_with_models(models: serde_json::Value) -> ProfileInfo {
+        let record = serde_json::json!({
+            "type": "control_response",
+            "response": {"request_id":"initialize", "subtype":"success","response":{"models":models}}
+        });
+        profile_info(record.to_string().as_bytes()).unwrap()
+    }
+
     #[test]
     fn explicit_opus_runs_the_resolved_cli_model_and_keeps_its_efforts() {
-        let profile = profile_info(br#"{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"models":[
+        let profile = profile_with_models(serde_json::json!([
             {"value":"default","resolvedModel":"claude-opus-5-6"},
             {"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["medium","max"]},
             {"value":"claude-opus-5-6","displayName":"Opus 5.6"}
-        ]}}}"#).unwrap();
+        ]));
         let routes: Vec<_> = profile.models.iter().map(|m| cli_model(&m.id)).collect();
         assert_eq!(
             routes.iter().filter(|s| **s == "claude-opus-5-6").count(),
@@ -322,9 +330,9 @@ mod profile_tests {
 
     #[test]
     fn opus_label_alone_does_not_advertise_an_unavailable_version() {
-        let profile = profile_info(br#"{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"models":[
+        let profile = profile_with_models(serde_json::json!([
             {"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-5"}
-        ]}}}"#).unwrap();
+        ]));
         assert_eq!(profile.models.len(), 1);
         assert_eq!(cli_model(&profile.models[0].id), "opus");
     }
