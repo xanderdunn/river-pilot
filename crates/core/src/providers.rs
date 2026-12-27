@@ -1017,7 +1017,7 @@ impl Catalog {
         let mut newest = None;
         let listings = self.listings.lock();
         for (provider, signed_out) in &current {
-            if !signed_out && (provider.models.listed() || seat_listing_url(provider).is_some()) {
+            if !signed_out && (provider.lists_models() || seat_listing_url(provider).is_some()) {
                 let slot = listings.get(&listing_key(provider))?;
                 let loaded = slot.cached.read().as_ref()?.loaded;
                 if loaded.elapsed() >= LISTING_TTL {
@@ -1107,7 +1107,7 @@ impl Catalog {
         if matches!(provider.api, Api::ClaudeCode | Api::Antigravity) {
             crate::claude_code::require_installed(provider.api == Api::Antigravity).await?;
         }
-        let listing = if provider.models.listed() {
+        let listing = if provider.lists_models() {
             self.listing_until(provider, mode, deadline).await?
         } else if seat_listing_url(provider).is_some() {
             // What the sign-in lists only adds to the fixed models, so a
@@ -1126,7 +1126,7 @@ impl Catalog {
     }
 
     fn excludes_fixed(&self, provider: &Provider, id: &str) -> bool {
-        !provider.models.listed()
+        !provider.lists_models()
             && provider
                 .account()
                 .and_then(|name| self.accounts.get(name))
@@ -1149,7 +1149,7 @@ impl Catalog {
             let models = slot.cached.read().as_ref()?.models.clone();
             Some(models)
         };
-        if !provider.models.listed() {
+        if !provider.lists_models() {
             // With what the sign-in last listed (`seat_listing_url`): in
             // this process, else as kept across starts, so a model only its
             // backend names is still known before the first listing.
@@ -1187,7 +1187,7 @@ impl Catalog {
         provider: &Provider,
         id: &str,
     ) -> Option<river_pilot_harness::responses::ChatCapabilities> {
-        if !provider.open_router() || !provider.models.listed() {
+        if !provider.open_router() || !provider.lists_models() {
             return None;
         }
         let slot = self.listings.lock().get(&listing_key(provider)).cloned()?;
@@ -1316,6 +1316,17 @@ impl Catalog {
     }
 
     async fn fetch(&self, provider: &Provider) -> Result<Vec<ModelEntry>> {
+        if provider.api == Api::ClaudeCode {
+            let info = crate::claude_code::query(&provider.base_url, false).await?;
+            return Ok(info
+                .models
+                .into_iter()
+                .map(|id| ModelEntry {
+                    id,
+                    ..ModelEntry::default()
+                })
+                .collect());
+        }
         let retry = RetryPolicy::default();
         let endpoint = provider.endpoint();
         let session = self.accounts.session(provider);
@@ -1366,8 +1377,7 @@ impl Catalog {
                     .models()
                     .await
             }
-            // Its models are fixed (`ModelSource::fixed`): Claude Code
-            // serves no listing.
+            // Claude Code is handled before HTTP dispatch. Antigravity uses a fixed list.
             Api::ClaudeCode | Api::Antigravity => Ok(Vec::new()),
         }
     }
@@ -1876,7 +1886,7 @@ impl Catalog {
         let lacks = |provider: &Provider| {
             // For want of an answer an old one is known, or the fixed models.
             let listing = || self.listings.lock().get(&listing_key(provider)).cloned();
-            let answered = !(provider.models.listed() || seat_listing_url(provider).is_some())
+            let answered = !(provider.lists_models() || seat_listing_url(provider).is_some())
                 || listing().is_some_and(|slot| {
                     let cached = slot.cached.read();
                     cached
@@ -2027,7 +2037,7 @@ impl Catalog {
         let recommended = all().find_map(|(provider, models)| {
             // The migration bridge writes the session but not a preset ID.
             let chatgpt =
-                provider.account() == Some(crate::oauth::CHATGPT) && !provider.models.listed();
+                provider.account() == Some(crate::oauth::CHATGPT) && !provider.lists_models();
             let preset = crate::provider::preset(if chatgpt {
                 crate::oauth::CHATGPT
             } else {
@@ -2372,7 +2382,7 @@ const CHATGPT_CLIENT_VERSION: &str = "99.0.0";
 fn seat_listing_url(provider: &Provider) -> Option<String> {
     if provider.account() != Some(crate::oauth::CHATGPT)
         || provider.api != Api::Responses
-        || provider.models.listed()
+        || provider.lists_models()
     {
         return None;
     }
@@ -2418,18 +2428,21 @@ fn offered(provider: &Provider, listing: Vec<ModelEntry>) -> Vec<ModelEntry> {
         // Batch-only entries cannot answer an interactive turn.
         .filter(|entry| !open_router || entry.chat.supported != Some(false))
         .filter(|entry| provider.models.keeps(&entry.id, entry.owned_by.as_deref()));
-    let (mut models, rest): (Vec<ModelEntry>, Vec<ModelEntry>) = if provider.models.listed() {
+    let (mut models, rest): (Vec<ModelEntry>, Vec<ModelEntry>) = if provider.lists_models() {
         (listing.collect(), Vec::new())
     } else {
         (Vec::new(), listing.collect())
     };
+    if provider.api == Api::ClaudeCode {
+        return models;
+    }
     // Signing in and the migration bridge copy the preset's catalog into
     // config, where a later preset no longer reaches it. Read a copy of an
     // earlier catalog as the current one, in memory only; leave custom lists
     // and URLs alone.
     let fixed = if provider.account() == Some(crate::oauth::CHATGPT)
         && provider.api == Api::Responses
-        && !provider.models.listed()
+        && !provider.lists_models()
         && CHATGPT_EARLIER_CATALOGS
             .iter()
             .any(|earlier| provider.models.fixed == *earlier)

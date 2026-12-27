@@ -40,8 +40,23 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
     native.calls.push([command, args]);
     if (command === 'local_plan') {
-      if (args?.login) return [];
-      return [{ label: 'Weekly', remaining: args?.google ? 42 : 0, reset: null }];
+      if (args?.login) {
+        await native.coding;
+        return null;
+      }
+      if (args?.profile === '/signed-out') return { signedOut: true, windows: [] };
+      if (args?.profile === '/slow') await native.reading;
+      return {
+        plan: args?.google ? null : 'ultra',
+        windows: [
+          {
+            id: 'seven_day',
+            label: 'Weekly',
+            remainingPercent: args?.google ? 42 : 0,
+            resetsAt: '2030-01-02T03:04:00Z',
+          },
+        ],
+      };
     }
     if (command === 'vendor_sign_ins') return ['openai', 'anthropic'];
     const account = String(args?.account);
@@ -2140,26 +2155,78 @@ it('cancels a pending addProvider sheet open when the user searches Settings bef
   expect(sheet()).toBeNull();
 });
 
-it('signs in and checks limits for the selected local account only', async () => {
+it('loads local plan badges while collapsed and shows the selected profile’s reset and meter', async () => {
   await show({
     providers: own([
       { ...keyed('one', 'Claude', 'none'), api: 'claude-code', baseUrl: 'default' },
       { ...keyed('two', 'Google', 'none'), api: 'antigravity', baseUrl: '/private/google' },
     ]),
   });
-  const plans = [...container.querySelectorAll('section')].filter((el) =>
-    el.querySelector(':scope > div > strong')?.textContent?.includes('Plan limits'),
+  expect(status('one')).toContain('Ultra');
+  expect(row('one').querySelector('.provider-limits-inline')?.textContent).toContain('7d 0%');
+  expect(row('two').querySelector('.provider-limits-inline')?.textContent).toContain('7d 42%');
+  await openRow('one');
+  expect(row('one').querySelector('[role=progressbar]')?.getAttribute('aria-valuenow')).toBe('0');
+  expect(row('one').querySelector('.limit-meter-reset time')?.getAttribute('datetime')).toBe(
+    '2030-01-02T03:04:00Z',
   );
-  const calls = () => native.calls.filter(([method]) => method === 'local_plan');
-  expect(calls()).toHaveLength(0);
-  await click(button('Sign in', plans[1]));
-  expect(calls().map(([, args]) => args)).toEqual([
-    { profile: '/private/google', google: true, login: true },
-    { profile: '/private/google', google: true, login: false },
+  await openRow('two');
+  await click(button('Check limits', row('two')));
+  expect(native.calls.filter(([method]) => method === 'local_plan').at(-1)?.[1]).toEqual({
+    profile: '/private/google',
+    google: true,
+    login: false,
+  });
+  expect(row('two').textContent).toContain('42% left');
+  expect(row('one').querySelector('[role=progressbar]')).toBeNull();
+});
+
+it('keeps a signed-out profile distinct from an exhausted allowance and ignores stale requests', async () => {
+  let release!: () => void;
+  native.reading = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const profile = { ...keyed('one', 'Claude', 'none'), api: 'claude-code' as const };
+  await show({ providers: own([{ ...profile, baseUrl: '/slow' }]) });
+  expect(status('one')).toContain('Checking account');
+  await show({ providers: own([{ ...profile, baseUrl: '/signed-out' }]) });
+  release();
+  await settle();
+  expect(status('one')).toContain('Signed out');
+  await openRow('one');
+  expect(row('one').querySelector('[role=progressbar]')).toBeNull();
+  expect(row('one').textContent).toContain('Sign in to see your plan limits');
+  await click(button('Sign in', row('one')));
+  expect(
+    native.calls
+      .filter(([method]) => method === 'local_plan')
+      .slice(-2)
+      .map(([, args]) => args),
+  ).toEqual([
+    { profile: '/signed-out', google: false, login: true },
+    { profile: '/signed-out', google: false, login: false },
   ]);
-  expect(plans[1].textContent).toContain('42% left');
-  expect(plans[0].querySelector('progress')).toBeNull();
-  await click(button('Check limits', plans[0]));
-  expect(plans[0].textContent).toContain('0% left');
-  expect(plans[1].textContent).toContain('42% left');
+});
+
+it('can retry a stuck login and ignores a late reply from the first attempt', async () => {
+  await show({
+    providers: own([{ ...keyed('one', 'Claude', 'none'), api: 'claude-code', baseUrl: 'default' }]),
+  });
+  await openRow('one');
+  const first = deferred();
+  native.coding = first.promise;
+  await click(button('Switch account', row('one')));
+  expect(status('one')).toContain('Signing in');
+  expect(row('one').querySelector('[role=progressbar]')).toBeNull();
+  native.coding = null;
+  await click(button('Retry sign-in', row('one')));
+  await settle();
+  expect(status('one')).toContain('Ultra');
+  const checks = () =>
+    native.calls.filter(([method, args]) => method === 'local_plan' && !args?.login).length;
+  const count = checks();
+  first.settle();
+  await settle();
+  expect(checks()).toBe(count);
+  expect(row('one').textContent).toContain('0% left');
 });

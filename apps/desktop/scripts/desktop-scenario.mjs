@@ -411,6 +411,29 @@ try {
   env.RIVER_PILOT_TEST_MODEL_URL = `http://127.0.0.1:${fake.port}/v1`;
   if (process.env.RIVER_PILOT_STARTUP_FAILURE !== 'config-watcher')
     await appendFile(join(root, 'data', 'config', 'config.toml'), fixtureProviders(fake.port));
+  if (process.env.RIVER_PILOT_TEST_SPEC.endsWith('/claude-plan.e2e.mjs')) {
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const cli = join(bin, 'claude');
+    await copyFile(resolve('tests/fake-claude.mjs'), cli);
+    await chmod(cli, 0o755);
+    env.PATH = bin + ':' + env.PATH;
+    await appendFile(
+      join(root, 'data', 'config', 'config.toml'),
+      `
+[[providers]]
+id = "claude-code"
+name = "Claude Code"
+preset = "claude-code"
+api = "claude-code"
+baseUrl = "default"
+credential = "none"
+
+[providers.models]
+fixed = ["opus", "sonnet", "haiku", "default"]
+`,
+    );
+  }
   // The providers read their keys from these; the fixture server takes any.
   for (const name of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY']) {
     env[name] = 'fixture-key';

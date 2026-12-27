@@ -1,4 +1,4 @@
-import { LocalPlan } from './LocalPlan';
+import { useLocalPlan } from './LocalPlan';
 import { openWebUrl, safeWebUrl } from './openLink';
 import {
   useEffect,
@@ -333,6 +333,7 @@ export interface RowStatus {
   tone: 'ok' | 'warn' | 'error' | 'quiet';
   /** The same entries the summary counts, including cached results after a failed refresh. */
   models?: ModelList['models'];
+  modelNames?: Record<string, string>;
   /** The error its listing failed with, shown in full in its details. */
   error?: string;
 }
@@ -508,6 +509,7 @@ export function ProviderSettings({
   };
   const groups = providerGroups(providers);
   const readings = useProviderLimits();
+  const [localRefresh, setLocalRefresh] = useState(0);
   // A group moves past the next whole group, its providers together.
   const move = (at: number, by: number) => {
     const next = [...groups];
@@ -545,14 +547,15 @@ export function ProviderSettings({
       <RefreshButton
         label="Refresh providers"
         disabled={saving}
-        refresh={() =>
-          Promise.allSettled([
+        refresh={() => {
+          setLocalRefresh((n) => n + 1);
+          return Promise.allSettled([
             catalog.refetch(),
             refreshProviderLimits(true),
             refreshProviderBilling(),
             refreshProviderWallets(true),
-          ])
-        }
+          ]);
+        }}
       />
       {add}
     </div>
@@ -561,11 +564,6 @@ export function ProviderSettings({
     <>
       <SettingsGroup>
         {toolbar ? createPortal(tools, toolbar) : tools}
-        {saved
-          .filter((p) => p.api === 'claude-code' || p.api === 'antigravity')
-          .map((p) => (
-            <LocalPlan key={p.id + '-' + p.baseUrl} provider={p} />
-          ))}
         {groups.length === 0 ? (
           <div className="provider-empty">
             <p role="status">No providers yet. Add one to choose models for your threads.</p>
@@ -657,6 +655,16 @@ export function ProviderSettings({
                   </label>
                 ),
               };
+              const profile = savedOf(provider.id);
+              if (profile && (profile.api === 'claude-code' || profile.api === 'antigravity'))
+                return (
+                  <LocalRow
+                    key={JSON.stringify([profile.id, profile.api, profile.baseUrl])}
+                    {...row}
+                    profile={profile}
+                    refresh={localRefresh}
+                  />
+                );
               if (!account || keyBacked(account)) return <ProviderRow key={provider.id} {...row} />;
               const signIn = signIns[account] ?? preset?.oauth;
               const out = account === 'chatgpt' ? null : leftOut(signIn);
@@ -919,6 +927,24 @@ function AccountRow({
   );
 }
 
+function LocalRow({
+  profile,
+  refresh,
+  ...row
+}: RowProps & { profile: ProviderConfig; refresh: number }) {
+  const plan = useLocalPlan(profile, refresh, row.catalog.refetch);
+  const status = rowStatus(row.group, row.catalog, undefined, true);
+  if (!status.error) {
+    status.text =
+      plan.label + (status.models?.length ? ' · ' + modelCount(status.models.length) : '');
+    status.tone = plan.tone;
+    status.modelNames = plan.modelNames;
+  }
+  return (
+    <ProviderRow {...row} status={status} summaryExtra={plan.summary} account={plan.details} />
+  );
+}
+
 /** An OAuth account's row (`crates/core/src/oauth.rs`), with the account's state. */
 function OAuthRow({
   account,
@@ -1056,6 +1082,7 @@ function ProviderRow({
               group={provider.id}
               name={name}
               models={status.models}
+              modelNames={status.modelNames}
               stale={!!(status.error || catalog.error)}
             />
           )}
@@ -1136,11 +1163,13 @@ function ProviderModels({
   group,
   name,
   models,
+  modelNames,
   stale,
 }: {
   group: string;
   name: string;
   models: ModelList['models'];
+  modelNames?: Record<string, string>;
   stale: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -1170,6 +1199,9 @@ function ProviderModels({
             ).map(({ model, bare }) => (
               <li key={model.id} title={model.id}>
                 {bare ? model.model : model.id}
+                {model.model && modelNames && Object.hasOwn(modelNames, model.model) && (
+                  <span className="muted"> · {modelNames[model.model]}</span>
+                )}
               </li>
             ))}
           </ul>
