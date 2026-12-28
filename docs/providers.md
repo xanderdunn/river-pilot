@@ -253,16 +253,29 @@ machine and are intended for local threads.
 
 ### Delegate to a CLI profile
 
-Use a River-native parent, for example a ChatGPT thread. Ask it to list
+Use a ChatGPT or local Claude Code parent. Ask it to list
 available providers and models, prepare separate Git worktrees, then use
 `warp` with `op: "spawn"` for each child. Supply the full provider/model ID
 and the absolute path of that child's worktree as `cwd`. Review the proposed
 paths and models at the approval prompt. The parent receives the replies and
 can accept completed work with `finish`.
 
-The local agents use their own tools and permissions. They do not expose
-River's native delegation tools as parents. Antigravity returns the final
-answer without a live tool trace. River Pilot records the thread locally,
+On this fork ordinary local Claude Code and Antigravity threads run with
+full CLI tool access, including web access, file edits and shell commands.
+This also applies to their background work. Use trusted workspaces. River
+sets the mode on each process, leaving standalone CLI settings alone.
+Published, memory, isolated and read-only sessions run in plan mode with
+no River bridge. External team turns cannot use either CLI.
+
+Claude Code gets River orchestration tools from an in-process MCP server
+over its existing stream. Use ToolSearch for `mcp__river__warp`,
+`mcp__river__state`, `mcp__river__read_thread` or `mcp__river__read_providers`.
+River checks its own policy on these calls. A permission prompt Claude Code
+still sends to the host appears as a one-time River approval. Stop cancels
+outstanding calls. Provider restrictions still apply. Antigravity runs its
+own tools and returns the final answer without a live tool trace.
+
+River Pilot records the thread locally,
 and the CLIs can save their own histories. Switching providers can carry
 prior messages into a new session. Use fresh threads to separate contexts.
 

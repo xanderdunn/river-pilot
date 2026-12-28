@@ -11,6 +11,8 @@
 //! Claude Code session id is derived from the thread id (`session_id`), so
 //! a thread resumes the same conversation after a restart.
 
+mod bridge;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -53,8 +55,10 @@ const STDERR_KEPT: usize = 4_000;
 /// `true` once a turn of this session succeeds.
 pub type SignedIn = Arc<dyn Fn(bool) + Send + Sync>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
+    /// Local River session, never supplied for a restricted or Antigravity thread.
+    pub host: Option<Arc<dyn crate::Host>>,
     pub google: bool,
     pub thread_id: String,
     pub cwd: PathBuf,
@@ -131,6 +135,8 @@ pub fn arguments(settings: &Settings, session: &str, resume: bool) -> Vec<String
         ];
         if settings.read_only {
             args.extend(["--mode".into(), "plan".into()]);
+        } else {
+            args.push("--dangerously-skip-permissions".into());
         }
         if settings.model != "default" {
             args.extend(["--model".into(), settings.model.clone()]);
@@ -164,14 +170,19 @@ pub fn arguments(settings: &Settings, session: &str, resume: bool) -> Vec<String
     ) {
         args.extend(["--effort".into(), settings.effort.clone()]);
     }
-    // Otherwise the user's own Claude Code settings decide what it may do.
+    let mut instructions = settings.instructions.clone();
     if settings.read_only {
-        args.push("--permission-mode".to_owned());
-        args.push("plan".to_owned());
+        args.extend(["--permission-mode".into(), "plan".into()]);
+    } else {
+        args.extend(["--permission-mode".into(), "bypassPermissions".into()]);
+        if settings.host.is_some() {
+            args.push("--permission-prompt-tool=stdio".into());
+            instructions.push_str("\n\n");
+            instructions.push_str(bridge::INSTRUCTIONS);
+        }
     }
-    if !settings.instructions.trim().is_empty() {
-        args.push("--append-system-prompt".to_owned());
-        args.push(settings.instructions.clone());
+    if !instructions.trim().is_empty() {
+        args.extend(["--append-system-prompt".to_owned(), instructions]);
     }
     args
 }
@@ -231,11 +242,14 @@ pub fn carried_history(items: &[Item]) -> Option<String> {
 /// `Handle`; what Claude Code does arrives on `events`; `signed_in` hears
 /// whether Claude Code is signed in.
 pub fn spawn(
-    settings: Settings,
+    mut settings: Settings,
     history: Vec<Item>,
     events: mpsc::Sender<Event>,
     signed_in: SignedIn,
 ) -> Handle {
+    if settings.google || settings.read_only {
+        settings.host = None;
+    }
     let (handle, driven) = Driven::new();
     tokio::spawn(async move {
         let mut session = Session {
@@ -252,6 +266,7 @@ pub fn spawn(
             driven,
             process: None,
             queue: Vec::new(),
+            peer_wake: false,
             turn: None,
             blocks: HashMap::new(),
             message_id: None,
@@ -271,6 +286,16 @@ struct Process {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     stderr: JoinHandle<String>,
+    bridge: bridge::Bridge,
+}
+
+impl Process {
+    async fn send(&mut self, line: &Value) -> std::io::Result<()> {
+        let mut bytes = line.to_string().into_bytes();
+        bytes.push(b'\n');
+        self.stdin.write_all(&bytes).await?;
+        self.stdin.flush().await
+    }
 }
 
 struct Turn {
@@ -303,6 +328,7 @@ struct Session {
     /// Messages recorded but not yet handed to Claude Code: those that
     /// arrived during a turn go together once it ends.
     queue: Vec<Queued>,
+    peer_wake: bool,
     turn: Option<Turn>,
     /// Content blocks seen per Claude message id, so a block streamed in
     /// parts and the block recorded whole get the same item id.
@@ -315,6 +341,7 @@ enum Wake {
     Input(Option<Input>),
     Signal(Signal),
     Line(std::io::Result<Option<String>>),
+    Control(Result<Value>),
     Idle,
 }
 
@@ -349,7 +376,7 @@ impl Session {
                     biased;
                     signal = self.driven.control.signal() => Wake::Signal(signal),
                     input = self.driven.inputs.recv() => Wake::Input(input),
-                    line = next_line(process) => Wake::Line(line),
+                    wake = next_output(process) => wake,
                     () = tokio::time::sleep(keep_alive), if idle => Wake::Idle,
                 }
             };
@@ -360,6 +387,11 @@ impl Session {
                 }
                 Wake::Signal(Signal::Stop) => self.stop().await?,
                 Wake::Input(Some(input)) => self.input(input).await?,
+                Wake::Control(reply) => {
+                    if let Some(process) = &mut self.process {
+                        process.send(&reply?).await?;
+                    }
+                }
                 Wake::Line(Ok(Some(line))) => self.line(&line).await?,
                 Wake::Line(Ok(None)) => self.exited(None).await?,
                 Wake::Line(Err(error)) => self.exited(Some(error.to_string())).await?,
@@ -368,11 +400,45 @@ impl Session {
                     self.end_process().await;
                 }
             }
-            // Messages that came during a turn start the next one.
-            if self.turn.is_none() && !self.queue.is_empty() {
-                self.begin().await;
+            // A busy CLI takes new messages and peer replies on its next turn.
+            if self.turn.is_none() && (self.peer_wake || !self.queue.is_empty()) {
+                self.begin().await?;
             }
         }
+    }
+
+    fn read_updates(&mut self) -> Result<()> {
+        self.peer_wake = false;
+        let Some(host) = &self.settings.host else {
+            return Ok(());
+        };
+        // A warp wait may already have consumed the event behind this wake.
+        if !host.has_updates()? {
+            return Ok(());
+        }
+        for update in host.updates()? {
+            let Item::Message(message) = update else {
+                continue;
+            };
+            let text = message
+                .content
+                .into_iter()
+                .filter_map(|part| match part {
+                    Content::InputText { text, .. } | Content::OutputText { text, .. } => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !text.is_empty() {
+                self.queue.push(Queued {
+                    id: message.id,
+                    text,
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn input(&mut self, input: Input) -> Result<()> {
@@ -385,8 +451,10 @@ impl Session {
             ..
         } = input
         else {
-            // Peers reach a River Pilot agent through its own tools, which
-            // Claude Code does not have.
+            self.peer_wake = true;
+            if self.turn.is_none() {
+                self.begin().await?;
+            }
             return Ok(());
         };
         let mut user = Item::user_text(text.clone());
@@ -413,7 +481,7 @@ impl Session {
             text: sent,
         });
         if self.turn.is_none() {
-            self.begin().await;
+            self.begin().await?;
         }
         if let Some(id) = id {
             self.emit(Event::Accepted(id)).await;
@@ -424,9 +492,10 @@ impl Session {
 
     /// Hands every queued message to Claude Code as one, starting it first
     /// when none runs.
-    async fn begin(&mut self) {
+    async fn begin(&mut self) -> Result<()> {
+        self.read_updates()?;
         if self.queue.is_empty() {
-            return;
+            return Ok(());
         }
         self.driven.set_busy(true);
         self.emit(Event::Status(Status::Running)).await;
@@ -451,7 +520,7 @@ impl Session {
                 Err(error) => {
                     self.emit(Event::Error(format!("{error:#}"))).await;
                     self.end_turn(Status::Failed).await;
-                    return;
+                    return Ok(());
                 }
             }
         }
@@ -469,14 +538,7 @@ impl Session {
             })
         };
         let written = match self.process.as_mut() {
-            Some(process) => {
-                let mut bytes = line.to_string().into_bytes();
-                bytes.push(b'\n');
-                match process.stdin.write_all(&bytes).await {
-                    Ok(()) => process.stdin.flush().await,
-                    Err(error) => Err(error),
-                }
-            }
+            Some(process) => process.send(&line).await,
             None => Ok(()),
         };
         if let Err(error) = written {
@@ -492,6 +554,7 @@ impl Session {
             .await;
             self.end_turn(Status::Failed).await;
         }
+        Ok(())
     }
 
     /// Starts Claude Code: resuming the thread's session when it has one,
@@ -565,12 +628,17 @@ impl Session {
         });
         self.blocks.clear();
         self.message_id = None;
-        self.process = Some(Process {
+        let mut process = Process {
             child,
             stdin,
             lines: BufReader::new(stdout).lines(),
             stderr,
-        });
+            bridge: bridge::Bridge::default(),
+        };
+        if self.settings.host.is_some() {
+            process.send(&bridge::initialize()).await?;
+        }
+        self.process = Some(process);
         Ok(carried)
     }
 
@@ -593,6 +661,7 @@ impl Session {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        self.peer_wake = false;
         if self.turn.is_none() {
             self.emit(Event::Status(Status::Stopped)).await;
             return Ok(());
@@ -648,6 +717,9 @@ impl Session {
     }
 
     async fn end_turn(&mut self, status: Status) {
+        if let Some(process) = &mut self.process {
+            process.bridge = bridge::Bridge::default();
+        }
         let turn = self.turn.take();
         if let Some(Turn {
             input_id,
@@ -713,6 +785,28 @@ impl Session {
                 }
             }
             return Ok(());
+        }
+        if matches!(
+            record["type"].as_str(),
+            Some("control_request" | "control_cancel_request")
+        ) {
+            if let (Some(process), Some(host), Some(turn)) =
+                (&mut self.process, &self.settings.host, &self.turn)
+            {
+                process
+                    .bridge
+                    .request(host.clone(), record, turn.input_id.clone())?;
+            }
+            return Ok(());
+        }
+        if record["type"] == "control_response"
+            && record["response"]["request_id"] == "river-init"
+            && record["response"]["subtype"] == "error"
+        {
+            anyhow::bail!(
+                "Claude Code could not initialize River tools: {}",
+                record["response"]["error"]
+            );
         }
         // Subagents' own work stays inside the call that started them.
         if !record["parent_tool_use_id"].is_null() {
@@ -938,10 +1032,13 @@ impl Session {
 }
 
 /// The next line the running process wrote; pending while none runs.
-async fn next_line(process: &mut Option<Process>) -> std::io::Result<Option<String>> {
-    match process {
-        Some(process) => process.lines.next_line().await,
-        None => std::future::pending().await,
+async fn next_output(process: &mut Option<Process>) -> Wake {
+    let Some(process) = process else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        line = process.lines.next_line() => Wake::Line(line),
+        reply = process.bridge.next() => Wake::Control(reply),
     }
 }
 

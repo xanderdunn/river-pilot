@@ -2,6 +2,7 @@ id = "antigravity"
 name = "Antigravity"
 description = "Run Google’s Antigravity CLI with your Google AI plan."
 connect = "local"
+notice = "Local Antigravity threads automatically approve CLI tools, including files and shell. Restricted threads use plan mode."
 order = 36
 recommendedModel = "default"
 # Google Gemini mark from Simple Icons (CC0-1.0)
