@@ -1420,13 +1420,14 @@ export function createTranscriptCache(
         byThread.set(threadId, found);
         return found;
       };
-      for (const item of changes.items) {
-        if (copying.has(item.threadId) || completedForks.has(item.threadId)) continue;
-        group(item.threadId).items.push(item);
-      }
+      // A retry can discard a draft in the same batch as its last update.
       for (const { threadId, id } of changes.deletedItems) {
         group(threadId).gone.add(id);
         markDeleted(threadId, id);
+      }
+      for (const item of changes.items) {
+        if (copying.has(item.threadId) || completedForks.has(item.threadId)) continue;
+        if (!deleted.get(item.threadId)?.has(item.id)) group(item.threadId).items.push(item);
       }
       for (const [threadId, { items, gone }] of byThread) {
         // Rows older than the loaded pages belong to a page not loaded yet;

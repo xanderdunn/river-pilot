@@ -128,7 +128,16 @@ async function triggerRecovery(scenario) {
 }
 
 async function checkReply(id) {
-  await $('.messages[data-history-loaded="true"] .message.assistant').waitForDisplayed();
+  // A discarded draft can appear before the replacement reaches the window.
+  await browser.waitUntil(
+    async () =>
+      (
+        await $$('.messages[data-history-loaded="true"] .message.assistant').map((row) =>
+          row.getText(),
+        )
+      ).some((text) => text.includes('Recovered after empty reasoning')),
+    { timeoutMsg: 'The replacement reply did not appear' },
+  );
   const transcript = await items(id);
   assert.ok(!transcript.some((item) => item.kind === 'error' || item.state === 'running'));
   assert.equal(transcript.filter((item) => item.kind === 'reasoning').length, 1);
@@ -171,7 +180,14 @@ describe('Stream retries', () => {
   it('discards a draft and resumes after sustained encrypted reasoning', async () => {
     const prompt = 'empty reasoning fixture draft';
     const id = await start(prompt);
-    await browser.waitUntil(async () => (await thread(id)).status === 'idle');
+    // The new thread is idle before delivery, and the draft can appear
+    // before the recovery. Wait for the replacement's committed reply.
+    await browser.waitUntil(
+      async () =>
+        (await thread(id)).status === 'idle' &&
+        (await items(id)).some((item) => item.kind === 'assistant' && item.reply),
+      { timeoutMsg: 'The stalled draft never produced a committed reply' },
+    );
     await checkReply(id);
     const url = new URL('/test/burst/draft', process.env.RIVER_PILOT_TEST_MODEL_URL);
     assert.deepEqual(await (await fetch(url)).json(), [[prompt], [prompt]]);
