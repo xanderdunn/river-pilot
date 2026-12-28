@@ -58,6 +58,7 @@ pub struct Config {
     #[serde(skip)]
     pub default_model_explicit: bool,
     pub default_effort: String,
+    pub astra_fast_mode: bool,
     pub default_workspace: String,
     pub policy: Policy,
     pub notifications: Notifications,
@@ -1721,6 +1722,7 @@ impl Default for Config {
             key_generation: 0,
             supposed: false,
             default_effort: "high".to_owned(),
+            astra_fast_mode: false,
             default_workspace: String::new(),
             policy: Policy {
                 edits: Auto::Auto,

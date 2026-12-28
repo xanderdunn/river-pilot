@@ -43,6 +43,9 @@ pub struct Dialect {
     /// one, whose dialect refuses a key it does not know.
     #[serde(skip)]
     pub chat_cache_key: bool,
+    /// Requested only for eligible thread turns, never from a provider preset.
+    #[serde(skip)]
+    pub priority_service: bool,
     /// The header a service marks a 503 it may be sent again after with.
     /// When set, a 503 without it keeps the answered-retry budget rather than
     /// being waited out as an outage (`repeatable`). Unset, every 503 before

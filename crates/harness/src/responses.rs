@@ -251,6 +251,9 @@ impl Request {
             "store": false,
             "include": include,
         });
+        if dialect.priority_service {
+            body["service_tier"] = json!("priority");
+        }
         if !instructions_lead_input {
             body["instructions"] = json!(self.instructions);
         }
@@ -3570,6 +3573,25 @@ mod tests {
             force_tools_none: false,
             web_search: None,
         }
+    }
+
+    #[test]
+    fn priority_only_changes_the_service_tier() {
+        let mut req = request();
+        req.model = "gpt-6.3-astra".into();
+        req.effort = Some("high".into());
+        let mut dialect = full();
+        dialect.efforts = vec!["low".into(), "high".into()];
+        let standard = req.body_for(&dialect);
+        assert_eq!(standard["reasoning"]["effort"], "high");
+        assert!(standard.get("service_tier").is_none());
+        dialect.priority_service = true;
+        let mut fast = req.body_for(&dialect);
+        assert_eq!(
+            fast.as_object_mut().unwrap().remove("service_tier"),
+            Some(json!("priority"))
+        );
+        assert_eq!(fast, standard);
     }
 
     /// Serves `body` as one streamed answer and records the request body.

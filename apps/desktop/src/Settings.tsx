@@ -1082,6 +1082,13 @@ export function Settings({
                     </>
                   )}
                 </SettingsGroup>
+                <SettingsGroup title="Fast mode">
+                  {check(['astraFastMode'], config.astraFastMode, 'Fast mode for GPT-6.3 Astra')}
+                  <p className="muted">
+                    Request priority processing for all GPT-6.3 Astra chats and delegated tasks on
+                    this host. Uses more of your ChatGPT allowance. Reasoning effort stays the same.
+                  </p>
+                </SettingsGroup>
                 <SettingsGroup title="Permissions">
                   {auto(['policy', 'edits'], config.policy.edits, 'File edits')}
                   {auto(['policy', 'shell'], config.policy.shell, 'Shell commands')}
