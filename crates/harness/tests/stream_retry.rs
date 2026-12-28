@@ -1002,14 +1002,19 @@ fn provider_client(
     }
 }
 
-fn hidden_pairs(range: std::ops::Range<usize>) -> String {
-    range.map(|idx| {
-        let item = json!({"type":"reasoning","id":format!("r{idx}"),"summary":[],"encrypted_content":"opaque"});
-        frames(vec![
-            json!({"type":"response.output_item.added","item":item}),
-            json!({"type":"response.output_item.done","item":item}),
-        ])
-    }).collect()
+fn reasoning_pairs(range: std::ops::Range<usize>, encrypted: bool) -> String {
+    range
+        .map(|idx| {
+            let mut item = json!({"type":"reasoning","id":format!("r{idx}"),"summary":[]});
+            if encrypted {
+                item["encrypted_content"] = json!("opaque");
+            }
+            frames(vec![
+                json!({"type":"response.output_item.added","item":item}),
+                json!({"type":"response.output_item.done","item":item}),
+            ])
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -1019,7 +1024,7 @@ async fn empty_reasoning_burst_ends_one_attempt_without_waiting_for_eof() {
     let result = run_controlled(&client, rx, async |mut ctrl| {
         let tx = ctrl.next_attempt().await.1.unwrap();
         for idx in 0..255 {
-            tx.send(hidden_pairs(idx..idx + 1)).unwrap();
+            tx.send(reasoning_pairs(idx..idx + 1, false)).unwrap();
             assert!(ctrl.wait_raw(2).await);
             assert!(ctrl.advance(Duration::from_millis(66)).await);
         }
@@ -1028,7 +1033,7 @@ async fn empty_reasoning_burst_ends_one_attempt_without_waiting_for_eof() {
             frames(vec![
                 json!({"type":"response.reasoning_text.delta","item_id":"r255","delta":" "})
             ]),
-            hidden_pairs(255..256),
+            reasoning_pairs(255..256, false),
             frames(vec![
                 json!({"type":"response.output_item.added","item":{"type":"reasoning","id":"last"}})
             ])
@@ -1048,7 +1053,7 @@ async fn empty_reasoning_burst_ends_one_attempt_without_waiting_for_eof() {
         result.unwrap_err().downcast_ref::<RequestError>(),
         Some(RequestError::EmptyReasoningBurst {
             count: 256,
-            unsafe_to_replay: false,
+            unsafe_to_continue: false,
             ..
         })
     ));
@@ -1056,12 +1061,40 @@ async fn empty_reasoning_burst_ends_one_attempt_without_waiting_for_eof() {
 }
 
 #[tokio::test]
+async fn encrypted_burst_can_finish_with_an_answer_after_partial_text() {
+    let body = frames(vec![json!({"type":"response.output_item.done","item":{
+        "type":"message","id":"progress","role":"assistant","phase":"commentary",
+        "content":[{"type":"output_text","text":"Checking"}]}})])
+        + &reasoning_pairs(0..300, true)
+        + &completed(false);
+    let (client, server) = client(false, vec![body]).await;
+    let (tx, mut rx) = mpsc::channel(64);
+    let req = request();
+    let (result, ()) = tokio::join!(client.stream(&req, tx), async {
+        while rx.recv().await.is_some() {}
+    });
+    let items = result.unwrap().items;
+    assert_eq!(
+        items.last().unwrap().assistant_text().as_deref(),
+        Some("recovered")
+    );
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| matches!(i, Item::Reasoning(r) if r.encrypted_content.is_some()))
+            .count(),
+        300
+    );
+    assert_eq!(server.requests.lock().len(), 1);
+}
+
+#[tokio::test]
 async fn packed_burst_stops_before_completion_and_does_not_leak_into_next_call() {
     let (client, server) = client(
         false,
         vec![
-            hidden_pairs(0..256) + &completed(false),
-            hidden_pairs(0..1) + &completed(false),
+            reasoning_pairs(0..768, true) + &completed(false),
+            reasoning_pairs(0..1, true) + &completed(false),
         ],
     )
     .await;
@@ -1074,7 +1107,7 @@ async fn packed_burst_stops_before_completion_and_does_not_leak_into_next_call()
         if stall {
             assert!(matches!(
                 result.unwrap_err().downcast_ref::<RequestError>(),
-                Some(RequestError::EmptyReasoningBurst { count: 256, .. })
+                Some(RequestError::EmptyReasoningBurst { count: 768, .. })
             ));
         } else {
             assert_eq!(result.unwrap().items.len(), 2);
@@ -1085,19 +1118,19 @@ async fn packed_burst_stops_before_completion_and_does_not_leak_into_next_call()
 
 #[tokio::test]
 async fn visible_progress_resets_hidden_bursts_and_keeps_encrypted_items() {
-    let mut body = hidden_pairs(0..255);
+    let mut body = reasoning_pairs(0..500, true);
     body.push_str(&frames(vec![
         json!({"type":"response.output_item.added","item":{"type":"reasoning","id":"visible"}}),
         json!({"type":"response.reasoning_summary_text.delta","item_id":"visible","delta":"summary"}),
         // Two more summaries arrived without item starts. None of these
-        // completions should count toward the 255 genuinely empty ones below.
+        // completions should count toward the next encrypted ones below.
         json!({"type":"response.reasoning_summary_text.delta","item_id":"a","delta":"first"}),
         json!({"type":"response.reasoning_summary_text.delta","item_id":"b","delta":"second"}),
         json!({"type":"response.output_item.done","item":{"type":"reasoning","id":"visible"}}),
         json!({"type":"response.output_item.done","item":{"type":"reasoning","id":"a"}}),
         json!({"type":"response.output_item.done","item":{"type":"reasoning","id":"b"}}),
     ]));
-    body.push_str(&hidden_pairs(255..510));
+    body.push_str(&reasoning_pairs(500..1000, true));
     body.push_str(&completed(false));
     let (client, server) = client(false, vec![body]).await;
     let (tx, mut rx) = mpsc::channel(64);
@@ -1106,7 +1139,7 @@ async fn visible_progress_resets_hidden_bursts_and_keeps_encrypted_items() {
         while rx.recv().await.is_some() {}
     });
     let result = result.unwrap();
-    assert_eq!(result.items.len(), 514);
+    assert_eq!(result.items.len(), 1004);
     assert!(matches!(&result.items[0], Item::Reasoning(r) if r.encrypted_content.is_some()));
     assert_eq!(server.requests.lock().len(), 1);
 }

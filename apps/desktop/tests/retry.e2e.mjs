@@ -128,7 +128,19 @@ async function triggerRecovery(scenario) {
 }
 
 async function checkReply(id) {
-  await $('.messages[data-history-loaded="true"] .message.assistant').waitForDisplayed();
+  // The snapshot, item deletions and rendered turn rows arrive separately.
+  // Wait for the recovered transcript, including removal of the old draft.
+  await browser.waitUntil(
+    async () => {
+      const replies = await $$('.messages[data-history-loaded="true"] .message.assistant');
+      return (
+        replies.length === 1 &&
+        (await replies[0].getText()).includes('Recovered after empty reasoning') &&
+        (await summaries()).length === 1
+      );
+    },
+    { timeout: 5000, timeoutMsg: 'The replacement did not supersede the stalled draft' },
+  );
   const transcript = await items(id);
   assert.ok(!transcript.some((item) => item.kind === 'error' || item.state === 'running'));
   assert.equal(transcript.filter((item) => item.kind === 'reasoning').length, 1);
@@ -168,7 +180,23 @@ describe('Stream retries', () => {
     assert.equal((await (await fetch(url)).json()).length, 1);
   });
 
-  it('recovers once from hidden reasoning with the accepted follow-up and reopens the reply', async () => {
+  it('discards a draft and resumes after sustained encrypted reasoning', async () => {
+    const prompt = 'empty reasoning fixture draft';
+    const id = await start(prompt);
+    // The new thread is idle before delivery, and the draft can appear
+    // before the recovery. Wait for the replacement's committed reply.
+    await browser.waitUntil(
+      async () =>
+        (await thread(id)).status === 'idle' &&
+        (await items(id)).some((item) => item.kind === 'assistant' && item.reply),
+      { timeoutMsg: 'The stalled draft never produced a committed reply' },
+    );
+    await checkReply(id);
+    const url = new URL('/test/burst/draft', process.env.RIVER_PILOT_TEST_MODEL_URL);
+    assert.deepEqual(await (await fetch(url)).json(), [[prompt], [prompt]]);
+  });
+
+  it('recovers once from empty reasoning with the accepted follow-up and reopens the reply', async () => {
     const { id, checkRequests } = await triggerRecovery('recover');
     await browser.waitUntil(async () => (await thread(id)).status === 'idle');
     await checkReply(id);

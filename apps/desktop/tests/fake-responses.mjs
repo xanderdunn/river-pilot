@@ -160,17 +160,19 @@ async function emptyReasoningBurst(res, scenario, input) {
   requests.push(input.filter(isUserPrompt).map(promptText));
   burstRequests.set(scenario, requests);
   if (requests.length === 1) {
-    sse(res, [{ type: 'response.created', response: { id: `resp_${randomUUID()}` } }]);
-    for (let index = 0; index < 256; index++) {
+    const draft = scenario === 'draft';
+    if (draft) sse(res, textEvents('Draft before a prolonged stall.', 'commentary'));
+    else sse(res, [{ type: 'response.created', response: { id: `resp_${randomUUID()}` } }]);
+    for (let index = 0; index < (draft ? 768 : 256); index++) {
       const item = { type: 'reasoning', id: `rs_${randomUUID()}`, summary: [] };
       sse(res, [{ type: 'response.output_item.added', output_index: index, item }]);
-      // Hold the 256th item open until the follow-up has joined this turn.
-      if (index === 255 && !(await waitForGate(`burst-${scenario}`, res))) return;
+      // Hold the last empty item open until the follow-up has joined this turn.
+      if (!draft && index === 255 && !(await waitForGate(`burst-${scenario}`, res))) return;
       sse(res, [
         {
           type: 'response.output_item.done',
           output_index: index,
-          item: { ...item, encrypted_content: 'opaque' },
+          item: draft ? { ...item, encrypted_content: 'opaque' } : item,
         },
       ]);
     }
@@ -657,7 +659,7 @@ const server = createServer((req, res) => {
       await waitForGate('repeating-disconnect', res);
       return;
     }
-    const burst = prompt.match(/^empty reasoning fixture (recover|stop)\b/);
+    const burst = prompt.match(/^empty reasoning fixture (recover|stop|draft)\b/);
     if (burst) return emptyReasoningBurst(res, burst[1], input);
     if (prompt === 'retry interrupted stream fixture') {
       if (outputs.length) {

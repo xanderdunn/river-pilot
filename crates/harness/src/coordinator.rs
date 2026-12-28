@@ -92,7 +92,7 @@ impl Settings {
 }
 
 /// What `Loop::user` does with a model call in flight that has shown no
-/// text and started no provider-side work (`ModelRun::preemptible`).
+/// text and started no provider-side work (`ResponseProgress::Empty`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SamplingSteer {
@@ -770,6 +770,15 @@ struct CompactionRun {
     fallback: Vec<Item>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResponseProgress {
+    Empty,
+    // A draft may have been seen. Never preempt or blindly replay it.
+    Text,
+    // Provider-side work or a finished attempt cannot be resumed safely.
+    Committed,
+}
+
 struct ModelRun {
     task: JoinHandle<Result<Completion>>,
     sink: mpsc::Receiver<StreamEvent>,
@@ -778,11 +787,7 @@ struct ModelRun {
     answers_current_request: bool,
     calls_running: bool,
     retrying: bool,
-    /// Nothing streamed so far commits the response: no text the user may
-    /// have read, no provider-side tool work, and no finished attempt, and
-    /// the request is not resuming a paused server-tool turn
-    /// (`Loop::preempt`).
-    preemptible: bool,
+    progress: ResponseProgress,
     /// `estimated_context_tokens` when the request went out.
     request_estimate: u64,
     /// `Routing::reasoning_included` of this request's response.
@@ -1738,11 +1743,12 @@ impl Loop {
                             self.calibration_reasoning_included = run.reasoning_included;
                             self.completed(completion, run.answers_current_request, run.calls_running, run.input_id).await?
                         }
-                        Ok(Err(ref error)) if let Some(RequestError::EmptyReasoningBurst { count, elapsed, unsafe_to_replay }) = error.downcast_ref() => {
+                        Ok(Err(ref error)) if let Some(RequestError::EmptyReasoningBurst { count, elapsed, unsafe_to_continue }) = error.downcast_ref() => {
                             // The failed attempt has no output to move late results
                             // behind. They already live in history and originals.
                             self.held.clear();
-                            let safe = run.preemptible && !unsafe_to_replay && !self.retried_reasoning_burst;
+                            let safe = run.progress != ResponseProgress::Committed
+                                && !unsafe_to_continue && !self.retried_reasoning_burst;
                             if safe { self.slurp().await?; }
                             let stopping = self.control.has_changed().unwrap_or(true);
                             warn!(thread_id = %self.settings.thread_id, phase = "sampling", count,
@@ -1750,7 +1756,15 @@ impl Loop {
                             if stopping { continue; }
                             if safe {
                                 self.retried_reasoning_burst = true;
-                                self.call_model().await?;
+                                // The stream discarded its unfinished draft. Never dispatch
+                                // its proposed tools or replay earlier tool calls. Preserve
+                                // the prefix, outstanding calls, late results and user steers.
+                                self.append(Item::developer_breakpoint_text(
+                                    "The preceding response stalled and its draft was discarded. Resume the current request from the recorded state. Check existing results and pending calls first. Do not repeat completed or running work. If only running calls remain, end your response and wait for their results."
+                                )).await?;
+                                if !self.control.has_changed().unwrap_or(true) {
+                                    self.call_model().await?;
+                                }
                             } else {
                                 self.failed(format!("{error:#}")).await?;
                             }
@@ -2097,7 +2111,7 @@ impl Loop {
             let Phase::Sampling(run) = &mut self.phase else {
                 return;
             };
-            if !run.preemptible || run.task.is_finished() {
+            if run.progress != ResponseProgress::Empty || run.task.is_finished() {
                 return;
             }
             let Ok(event) = run.sink.try_recv() else {
@@ -2109,7 +2123,7 @@ impl Loop {
         if !drained {
             return;
         }
-        if !matches!(&self.phase, Phase::Sampling(run) if run.preemptible && !run.task.is_finished())
+        if !matches!(&self.phase, Phase::Sampling(run) if run.progress == ResponseProgress::Empty && !run.task.is_finished())
         {
             return;
         }
@@ -2129,23 +2143,29 @@ impl Loop {
             }
             run.repetition.observe(&event);
             if run.repetition.detected {
-                run.preemptible = false;
+                run.progress = ResponseProgress::Committed;
                 run.task.abort();
                 return;
             }
-            let commits = match &event {
+            run.progress = match &event {
                 StreamEvent::Retry {
                     retry: None,
                     discard: false,
                 }
-                | StreamEvent::Completed { .. } => true,
-                StreamEvent::TextDelta { delta, .. } => !delta.trim().is_empty(),
-                StreamEvent::ItemAdded(item) | StreamEvent::ItemDone(item) => {
-                    matches!(item, Item::Other(_)) || item.has_assistant_text()
+                | StreamEvent::Completed { .. }
+                | StreamEvent::ItemAdded(Item::Other(_))
+                | StreamEvent::ItemDone(Item::Other(_)) => ResponseProgress::Committed,
+                _ if run.progress != ResponseProgress::Empty => run.progress,
+                StreamEvent::TextDelta { delta, .. } if !delta.trim().is_empty() => {
+                    ResponseProgress::Text
                 }
-                _ => false,
+                StreamEvent::ItemAdded(item) | StreamEvent::ItemDone(item)
+                    if item.has_assistant_text() =>
+                {
+                    ResponseProgress::Text
+                }
+                _ => run.progress,
             };
-            run.preemptible &= !commits;
         }
         match event {
             StreamEvent::Retry { retry, discard } => {
@@ -2514,7 +2534,7 @@ impl Loop {
             answers_current_request: true,
             calls_running: !self.running.is_empty(),
             retrying: false,
-            preemptible: true,
+            progress: ResponseProgress::Empty,
             request_estimate: self.estimated_context_tokens(),
             reasoning_included: None,
             omitted_images: pending_omission,
@@ -3328,7 +3348,7 @@ impl Loop {
                 self.wake = false;
                 self.send_request().await?;
                 if let Phase::Sampling(run) = &mut self.phase {
-                    run.preemptible = false;
+                    run.progress = ResponseProgress::Committed;
                 }
             }
             return Ok(());

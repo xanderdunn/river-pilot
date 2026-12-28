@@ -1114,6 +1114,18 @@ describe('transcript cache', () => {
     ).toBe(false);
   });
 
+  it('drops a discarded draft even if its final update and deletion arrive together', async () => {
+    const cache = createTranscriptCache(async () => page([item(1)]));
+    const stop = cache.subscribe('a', vi.fn());
+    await cache.ensure('a');
+    const draft = item(2, { state: 'running', text: 'partial' });
+    cache.applyLive('a', draft);
+    const reply = item(3, { text: 'recovered' });
+    cache.applyRows(changes([draft, reply], [{ threadId: 'a', id: draft.id }]));
+    expect(cache.get('a').items.map((value) => value.id)).toEqual(['item-1', reply.id]);
+    stop();
+  });
+
   it('never brings back an item whose tombstone arrived before a late live frame', async () => {
     const cache = createTranscriptCache(async () => page([item(1)]));
     const stop = cache.subscribe('a', vi.fn());

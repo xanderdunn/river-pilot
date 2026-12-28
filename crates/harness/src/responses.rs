@@ -930,11 +930,12 @@ pub enum RequestError {
         size: u64,
         limit: u64,
     },
-    /// Only the coordinator can retry this with up-to-date inputs.
+    /// Only the coordinator can continue with up-to-date inputs. Refusals
+    /// and provider-side work forbid even a fresh continuation.
     EmptyReasoningBurst {
         count: usize,
         elapsed: Duration,
-        unsafe_to_replay: bool,
+        unsafe_to_continue: bool,
     },
     Exhausted {
         message: String,
@@ -1352,7 +1353,7 @@ impl std::fmt::Display for RequestError {
             ),
             Self::EmptyReasoningBurst { .. } => write!(
                 f,
-                "The model kept returning empty reasoning items. Send a message to retry."
+                "The model stalled while reasoning. Check the thread before resuming."
             ),
             Self::Terminal(message) | Self::ContextLimit(message) => write!(f, "{message}"),
             Self::OverSizeLimit { .. } => write!(f, "{REQUEST_TOO_LARGE_MESSAGE}"),
@@ -2855,6 +2856,19 @@ impl HttpClient {
         Ok(done.preview_text())
     }
 
+    fn thread_body(&self, request: &Request) -> Value {
+        let mut body = request.body_for(&self.dialect);
+        // Match Codex's default on the ChatGPT Astra seat. Keep effort and
+        // encrypted reasoning replay, without asking for a visible summary.
+        if request.model == "gpt-6.3-astra"
+            && matches!(&self.endpoint().credential, Credential::Session(account) if account == "chatgpt")
+            && let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut)
+        {
+            reasoning.remove("summary");
+        }
+        body
+    }
+
     /// The models `GET <base>/models` lists.
     pub async fn models(&self) -> Result<Vec<ModelEntry>> {
         let url = self.endpoint().url("models");
@@ -2866,25 +2880,28 @@ impl HttpClient {
 /// without intervening progress signals a stall. Never cap time spent thinking.
 #[derive(Default)]
 struct ReasoningBurst {
+    // Genuinely empty records get the short window. All records without
+    // visible progress (including encrypted ones) share a longer backstop.
     empty: VecDeque<Instant>,
+    hidden: VecDeque<Instant>,
     // Reuse the stream timeout's set of open items. The bit records whether
     // this item's visible summary arrived before its completion.
     open: HashMap<String, bool>,
     // A provider can send a summary delta without an item start. Don't
     // enter the thinking timeout or retain an unbounded set of orphan IDs.
     unannounced: VecDeque<String>,
-    unsafe_to_replay: bool,
+    unsafe_to_continue: bool,
 }
 
 impl ReasoningBurst {
     fn observe_progress(&mut self, kind: &str, event: &Value) {
-        // After the first visible token, normal answer deltas cannot change
-        // either the replay decision or an already empty counter.
-        if self.unsafe_to_replay && self.empty.is_empty() && kind == "response.output_text.delta" {
-            return;
-        }
         let hosted = is_hosted_progress(kind);
-        self.unsafe_to_replay |= hosted;
+        self.unsafe_to_continue |= hosted
+            || matches!(kind, "response.refusal.delta" | "response.refusal.done")
+            || (matches!(
+                kind,
+                "response.content_part.added" | "response.content_part.done"
+            ) && event["part"]["type"] == "refusal");
         let text = match kind {
             "response.reasoning_summary_part.added"
             | "response.reasoning_summary_part.done"
@@ -2906,22 +2923,13 @@ impl ReasoningBurst {
             "response.code_interpreter_call_code.done" => &event["code"],
             "response.refusal.done" => &event["refusal"],
             _ if hosted => {
-                self.empty.clear();
+                self.progress();
                 return;
             }
             _ => return,
         };
         if text.as_str().is_some_and(|s| !s.trim().is_empty()) {
-            self.empty.clear();
-            self.unsafe_to_replay |= matches!(
-                kind,
-                "response.output_text.delta"
-                    | "response.output_text.done"
-                    | "response.refusal.delta"
-                    | "response.refusal.done"
-                    | "response.content_part.added"
-                    | "response.content_part.done"
-            );
+            self.progress();
             if kind.starts_with("response.reasoning_")
                 && let Some(id) = event["item_id"].as_str()
             {
@@ -2949,39 +2957,55 @@ impl ReasoningBurst {
                 .is_some();
             if done {
                 if !self.open.remove(&r.id).unwrap_or(false) && !visible && !orphan {
-                    return self.finish_empty(Instant::now());
+                    let encrypted = r
+                        .encrypted_content
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+                    return self.finish_hidden(Instant::now(), encrypted);
                 }
             } else {
                 *self.open.entry(r.id.clone()).or_default() |= visible || orphan;
             }
             if visible {
-                self.empty.clear();
+                self.progress();
             }
         } else if is_visible_added(item) || item.has_assistant_text() {
-            self.empty.clear();
+            self.progress();
         }
         Ok(())
     }
 
-    fn finish_empty(&mut self, now: Instant) -> Result<(), RequestError> {
+    fn progress(&mut self) {
+        self.empty.clear();
+        self.hidden.clear();
+    }
+
+    fn finish_hidden(&mut self, now: Instant, encrypted: bool) -> Result<(), RequestError> {
+        // Give private reasoning three times the observation period at
+        // the same sustained rate. Bound even a single packed SSE chunk.
         const WINDOW: Duration = Duration::from_secs(30);
         const LIMIT: usize = 256;
-        while self
-            .empty
-            .front()
-            .is_some_and(|start| now.duration_since(*start) > WINDOW)
-        {
-            self.empty.pop_front();
+        let check = |times: &mut VecDeque<Instant>, window, limit| {
+            while times
+                .front()
+                .is_some_and(|start| now.duration_since(*start) > window)
+            {
+                times.pop_front();
+            }
+            times.push_back(now);
+            if times.len() >= limit {
+                return Err(RequestError::EmptyReasoningBurst {
+                    count: times.len(),
+                    elapsed: now.duration_since(times[0]),
+                    unsafe_to_continue: self.unsafe_to_continue,
+                });
+            }
+            Ok(())
+        };
+        if !encrypted {
+            check(&mut self.empty, WINDOW, LIMIT)?;
         }
-        self.empty.push_back(now);
-        if self.empty.len() >= LIMIT {
-            return Err(RequestError::EmptyReasoningBurst {
-                count: self.empty.len(),
-                elapsed: now.duration_since(self.empty[0]),
-                unsafe_to_replay: self.unsafe_to_replay,
-            });
-        }
-        Ok(())
+        check(&mut self.hidden, WINDOW * 3, LIMIT * 3)
     }
 }
 
@@ -3190,8 +3214,7 @@ impl ResponsesClient for HttpClient {
         Box::pin(async move {
             let resends = AtomicU32::new(0);
             loop {
-                let (mut body, left_out) =
-                    crate::images::fit(request.body_for(&self.dialect)).await?;
+                let (mut body, left_out) = crate::images::fit(self.thread_body(request)).await?;
                 if !left_out.is_empty() {
                     let _ = sink.send(StreamEvent::ImagesLeftOut(left_out)).await;
                 }
@@ -3251,41 +3274,46 @@ mod tests {
         let start = Instant::now();
         let mut burst = ReasoningBurst::default();
         for i in 0..500 {
-            burst.finish_empty(start + Duration::from_secs(i)).unwrap();
+            burst
+                .finish_hidden(start + Duration::from_secs(i), false)
+                .unwrap();
         }
         assert_eq!(burst.empty.len(), 31);
         // The first of 256 falls outside, then the next is exactly 30s old.
         let now = start + Duration::from_secs(600);
         burst
-            .finish_empty(now - Duration::from_millis(30001))
+            .finish_hidden(now - Duration::from_millis(30001), false)
             .unwrap();
-        burst.finish_empty(now - Duration::from_secs(30)).unwrap();
+        burst
+            .finish_hidden(now - Duration::from_secs(30), false)
+            .unwrap();
         for _ in 0..254 {
-            burst.finish_empty(now).unwrap();
+            burst.finish_hidden(now, false).unwrap();
         }
         assert!(
-            matches!(burst.finish_empty(now), Err(RequestError::EmptyReasoningBurst { count: 256, elapsed, .. }) if elapsed == Duration::from_secs(30))
+            matches!(burst.finish_hidden(now, false), Err(RequestError::EmptyReasoningBurst { count: 256, elapsed, .. }) if elapsed == Duration::from_secs(30))
         );
     }
 
     #[test]
     fn empty_hosted_deltas_do_not_mask_a_stall_or_permit_replay() {
         let mut burst = ReasoningBurst::default();
-        burst.finish_empty(Instant::now()).unwrap();
+        burst.finish_hidden(Instant::now(), false).unwrap();
         burst.observe_progress("response.mcp_call_arguments.delta", &json!({"delta":""}));
         assert_eq!(burst.empty.len(), 1);
-        assert!(burst.unsafe_to_replay);
+        assert!(burst.unsafe_to_continue);
     }
 
     #[test]
-    fn real_progress_breaks_the_streak_but_only_committed_output_blocks_replay() {
-        for (kind, event, unsafe_to_replay) in [
+    fn progress_resets_both_windows_but_hosted_work_and_refusals_block_continuation() {
+        for (kind, event, unsafe_to_continue) in [
             (
                 "response.output_text.delta",
                 json!({"delta":"answer"}),
-                true,
+                false,
             ),
-            ("response.output_text.done", json!({"text":"answer"}), true),
+            ("response.output_text.done", json!({"text":"answer"}), false),
+            ("response.refusal.delta", json!({"delta":"refused"}), true),
             (
                 "response.function_call_arguments.delta",
                 json!({"delta":"{"}),
@@ -3299,10 +3327,10 @@ mod tests {
             ),
         ] {
             let mut burst = ReasoningBurst::default();
-            burst.finish_empty(Instant::now()).unwrap();
+            burst.finish_hidden(Instant::now(), false).unwrap();
             burst.observe_progress(kind, &event);
-            assert!(burst.empty.is_empty());
-            assert_eq!(burst.unsafe_to_replay, unsafe_to_replay);
+            assert!(burst.empty.is_empty() && burst.hidden.is_empty());
+            assert_eq!(burst.unsafe_to_continue, unsafe_to_continue);
         }
     }
 
@@ -3573,6 +3601,39 @@ mod tests {
             force_tools_none: false,
             web_search: None,
         }
+    }
+
+    #[test]
+    fn chatgpt_astra_omits_summary_without_changing_the_cached_input_or_effort() {
+        let client = |credential| {
+            HttpClient::new(
+                Endpoint {
+                    base_url: "https://example.test".into(),
+                    auth: AuthScheme::Bearer,
+                    credential,
+                },
+                RetryPolicy::default(),
+            )
+            .unwrap()
+        };
+        let seat = client(Credential::Session("chatgpt".into()));
+        let api = client(Credential::Token("key".into()));
+        let mut req = request();
+        req.model = "gpt-6.3-astra".into();
+        req.effort = Some("high".into());
+        req.thread = Some("thread".into());
+        let mut expected = api.thread_body(&req);
+        assert_eq!(expected["reasoning"]["effort"], "high");
+        assert_eq!(
+            expected["reasoning"]
+                .as_object_mut()
+                .unwrap()
+                .remove("summary"),
+            Some(json!("auto"))
+        );
+        assert_eq!(seat.thread_body(&req), expected);
+        req.model = "gpt-6.2-sol".into();
+        assert_eq!(seat.thread_body(&req), api.thread_body(&req));
     }
 
     #[test]
