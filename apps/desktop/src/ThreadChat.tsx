@@ -4614,6 +4614,16 @@ function ModelButtonContent({
     const entry = list?.models.find((entry) => entry.id === model);
     return entry?.displayName ?? modelName(entry?.model ?? model.slice(model.indexOf('/') + 1));
   }, [list, model]);
+  const fast =
+    config.astraFastMode &&
+    !host &&
+    !unavailable &&
+    config.providers.some(
+      (p) =>
+        p.api === 'responses' &&
+        p.credential === 'session:chatgpt' &&
+        model === `${p.id}/gpt-6.3-astra`,
+    );
   // No provider of this computer lists a model, and the host says none serves the thread's:
   // the chip asks for one, and the menu it opens offers the user's own provider (`Palette`).
   // A provider may run a model it does not list, so an empty list alone is not enough.
@@ -4628,6 +4638,11 @@ function ModelButtonContent({
     <span className="model-button-content">
       <span className="model-button-name">{name}</span>
       {unavailable && <small className="model-unavailable">unavailable</small>}
+      {fast && (
+        <small className="model-button-effort" title="Priority requested · Higher ChatGPT usage">
+          Fast
+        </small>
+      )}
       {effort ? <small className="model-button-effort">{effortLabel(effort)}</small> : null}
       {window && (
         <small className="model-button-window" title="Context window">

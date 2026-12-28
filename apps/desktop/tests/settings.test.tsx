@@ -1220,3 +1220,18 @@ it('sends a field’s save once when it is left by closing, while the save is un
   });
   expect(close).toHaveBeenCalledOnce();
 });
+
+it('requests Astra priority separately from reasoning effort and can turn it off', async () => {
+  await go('Agent');
+  const label = 'Fast mode for GPT-6.3 Astra';
+  expect(input(label).checked).toBe(false);
+  for (const enabled of [true, false]) {
+    await act(async () => input(label).click());
+    expect(action).toHaveBeenLastCalledWith({
+      action: 'set_config',
+      patch: { astraFastMode: enabled },
+    });
+    await renderSettings({ ...defaultConfig, astraFastMode: enabled });
+    expect(input(label).checked).toBe(enabled);
+  }
+});

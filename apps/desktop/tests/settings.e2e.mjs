@@ -95,6 +95,23 @@ async function fonts() {
 }
 
 describe('Settings persistence', () => {
+  it('persists Astra Fast independently from reasoning effort', async () => {
+    await $('.status-bar').waitForExist();
+    const effort = (await snapshot()).config.defaultEffort;
+    for (const enabled of [true, false]) {
+      await openSettings();
+      await $('.settings-nav').$('button=Agent').click();
+      const toggle = $('[data-search="astraFastMode"] input');
+      await toggle.waitForExist();
+      assert.equal(await toggle.isSelected(), !enabled);
+      await toggle.click();
+      await browser.waitUntil(async () => (await snapshot()).config.astraFastMode === enabled);
+      assert.equal((await snapshot()).config.defaultEffort, effort);
+      await $('.settings-footer').$('button=Done').click();
+      await $('.settings-window').waitForExist({ reverse: true });
+    }
+  });
+
   it('opens the Models dialog and returns to the same expanded provider', async () => {
     await $('.status-bar').waitForExist();
     await openSettings();

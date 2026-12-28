@@ -42,6 +42,14 @@ after a rollback.
 Threads, transcripts, attachments and sign-ins live in the data directory,
 `~/.local/share/river-pilot/`.
 
+## Fast mode
+
+In **Settings → Agent → Fast mode**, you can request priority processing for
+GPT-6.3 Astra through ChatGPT sign-in. This is off by default. It increases
+ChatGPT usage and applies to all matching threads on this host, including
+delegated work. The composer shows **Fast** when priority is requested.
+It leaves reasoning effort, API-key providers, and other models unchanged.
+
 ## Searching settings
 
 Settings opens with the cursor in **Search settings** above its pages; **⌘F**

@@ -1523,6 +1523,7 @@ export interface Config {
   /** Absent on daemons that predate the distinction in window snapshots. */
   defaultModelExplicit?: boolean;
   defaultEffort: string;
+  astraFastMode: boolean;
   defaultWorkspace: string;
   policy: Policy;
   notifications: { onIdle: boolean; onWaiting: boolean; onFailed: boolean; sound: string };
@@ -1907,6 +1908,7 @@ export const defaultConfig: Config = {
   defaultModel: 'claude-opus-5-5',
   defaultWorkspace: '',
   defaultEffort: 'high',
+  astraFastMode: false,
   policy: { edits: 'auto', shell: 'auto' },
   notifications: { onIdle: true, onWaiting: true, onFailed: true, sound: 'Glass' },
   models: {

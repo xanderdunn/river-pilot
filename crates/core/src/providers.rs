@@ -3316,6 +3316,11 @@ impl RoutedClient {
         if let Some(id) = settings.model_id.as_deref() {
             route.dialect = route.provider.dialect_for(id, route.owned_by.as_deref());
         }
+        route.dialect.priority_service = config.astra_fast_mode
+            && self.thread_id.is_some()
+            && route.provider.api == Api::Responses
+            && route.provider.account() == Some(crate::oauth::CHATGPT)
+            && settings.model_id.as_deref().unwrap_or(&route.model) == "gpt-6.3-astra";
         route.dialect.max_request_bytes = state.catalog.max_request_bytes(&route.provider);
         let (header_policy, thread_flags, preflight) =
             if let Some(thread_id) = self.thread_id.as_deref() {
