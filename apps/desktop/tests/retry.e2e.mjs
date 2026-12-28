@@ -168,7 +168,16 @@ describe('Stream retries', () => {
     assert.equal((await (await fetch(url)).json()).length, 1);
   });
 
-  it('recovers once from hidden reasoning with the accepted follow-up and reopens the reply', async () => {
+  it('discards a draft and resumes after sustained encrypted reasoning', async () => {
+    const prompt = 'empty reasoning fixture draft';
+    const id = await start(prompt);
+    await browser.waitUntil(async () => (await thread(id)).status === 'idle');
+    await checkReply(id);
+    const url = new URL('/test/burst/draft', process.env.RIVER_PILOT_TEST_MODEL_URL);
+    assert.deepEqual(await (await fetch(url)).json(), [[prompt], [prompt]]);
+  });
+
+  it('recovers once from empty reasoning with the accepted follow-up and reopens the reply', async () => {
     const { id, checkRequests } = await triggerRecovery('recover');
     await browser.waitUntil(async () => (await thread(id)).status === 'idle');
     await checkReply(id);

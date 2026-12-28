@@ -268,6 +268,10 @@ prior messages into a new session. Use fresh threads to separate contexts.
 
 ## ChatGPT sign-in
 
+On a ChatGPT plan, GPT-6.3 Astra uses the chosen effort and keeps encrypted
+reasoning in context. Like Codex by default, it omits the request for a
+visible reasoning summary. Other models and API keys keep their own defaults.
+
 Only in a build whose `RIVER_PILOT_PROVIDER_SIGNIN` names `openai`
 ([Build-time settings](releasing.md#build-time-settings)); a plain build has
 none of it. The ChatGPT preset runs OpenAI's models on a ChatGPT plan's own
@@ -644,6 +648,18 @@ Once a request has gone through without its images, later requests leave the
 same images out from the start and send any image added since, for as long as
 the thread's session lasts. A history that compaction rewrote starts over, and
 so does one whose request failed without its images too.
+
+A Responses stream can keep sending reasoning items without making visible
+progress. River Pilot allows longer bursts when the items carry encrypted
+reasoning. It stops the stream at 256 genuinely empty items in 30 seconds
+or 768 items without visible reasoning in 90 seconds. Visible progress resets
+both counts. These are rolling windows, so a long pause alone does not count.
+
+Once per turn, River Pilot can discard a stalled draft and continue from
+the recorded conversation, including new instructions and tool results.
+Already running tools stay active. Tool calls proposed only in the discarded
+draft never run. A refusal, a provider-side operation, or another stall in
+the same turn stops automatic recovery. Review the thread before resuming it.
 
 A request can also have more bytes than its service takes, mostly from images,
 well before the thread fills the model's context window. A service can say its

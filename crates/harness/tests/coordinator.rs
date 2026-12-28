@@ -258,7 +258,7 @@ impl ResponsesClient for Scripted {
                     river_pilot_harness::responses::RequestError::EmptyReasoningBurst {
                         count: 256,
                         elapsed: Duration::from_millis(16830),
-                        unsafe_to_replay: false,
+                        unsafe_to_continue: false,
                     }
                     .into(),
                 );
@@ -8012,15 +8012,54 @@ async fn repeating_output_does_not_combine_retries_echoed_snapshots_or_non_answe
 }
 
 #[tokio::test]
-async fn burst_after_an_answer_or_hosted_operation_is_not_replayed() {
+async fn burst_after_text_discards_the_draft_and_continues_without_executing_proposed_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Scripted::new(vec![vec![assistant("resumed")]]);
+    client.burst_at.lock().push(1);
+    client.streamed_before_gate.lock().extend([
+        StreamEvent::ItemDone(phased_assistant("partial", Some("commentary"))),
+        StreamEvent::ItemDone(call("unused", "validate", json!({}))),
+    ]);
+    let (tx, mut events) = mpsc::channel(256);
+    let handle = spawn(
+        settings(dir.path()),
+        History::default(),
+        client.clone(),
+        host(),
+        tx,
+    );
+    say(&handle, "start").await;
+    let turn = drain_until(&mut events, idle).await;
+    assert!(matches!(turn.last(), Some(Event::Status(Status::Idle))));
+    assert!(turn.iter().any(|event| assistant_said(event, "resumed")));
+    assert_eq!(
+        turn.iter()
+            .filter(|e| matches!(e, Event::Reply { .. }))
+            .count(),
+        1
+    );
+    assert!(outputs(&turn).is_empty());
+    let requests = client.requests.lock();
+    assert_eq!(requests.len(), 2);
+    let input = &requests[1].input;
+    assert!(input.starts_with(&requests[0].input));
+    let suffix = &input[requests[0].input.len()..];
+    assert!(matches!(suffix, [Item::Message(msg)] if msg.role == Role::Developer));
+}
+
+#[tokio::test]
+async fn burst_after_hosted_work_is_not_replayed_even_after_text() {
     for event in [
-        StreamEvent::ItemDone(assistant("partial")),
         StreamEvent::ItemAdded(Item::Other(json!({"type":"web_search_call","id":"w"}))),
+        StreamEvent::ItemDone(Item::Other(json!({"type":"mcp_call","id":"m"}))),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let client = Scripted::new(vec![]);
         client.burst_at.lock().push(1);
-        client.streamed_before_gate.lock().push(event);
+        client
+            .streamed_before_gate
+            .lock()
+            .extend([event, StreamEvent::ItemDone(assistant("partial"))]);
         let (tx, mut events) = mpsc::channel(256);
         let handle = spawn(
             settings(dir.path()),
