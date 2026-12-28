@@ -84,6 +84,7 @@ fn fake(stream: &str, pause: Option<u32>) -> Fake {
 
 fn settings(program: &Path, cwd: &Path, home: Option<PathBuf>) -> Settings {
     Settings {
+        host: None,
         thread_id: "thread-1".to_owned(),
         cwd: cwd.to_owned(),
         google: false,
@@ -285,7 +286,10 @@ async fn a_turn_records_claude_code_s_messages_tools_and_reply() {
         args.windows(2)
             .any(|w| w == ["--append-system-prompt", "Answer briefly."])
     );
-    assert!(!args.contains(&"--permission-mode"));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--permission-mode", "bypassPermissions"])
+    );
     let sent: serde_json::Value =
         serde_json::from_str(std::fs::read_to_string(&fake.stdin).unwrap().trim()).unwrap();
     assert_eq!(sent["type"], "user");
@@ -429,6 +433,11 @@ fn read_only_threads_start_in_plan_mode() {
     assert!(args.windows(2).any(|w| w == ["--effort", "high"]));
     assert!(args.windows(2).any(|w| w == ["--resume", "s"]));
     assert!(!args.contains(&"--model".to_owned()));
+    assert!(!args.iter().any(|s| s.contains("bypassPermissions")));
+    settings.google = true;
+    let args = claude_code::arguments(&settings, "s", false);
+    assert!(args.windows(2).any(|w| w == ["--mode", "plan"]));
+    assert!(!args.iter().any(|s| s.contains("skip-permissions")));
 }
 
 #[test]
@@ -468,6 +477,12 @@ async fn antigravity_delivers_the_task_and_records_the_cli_response() {
     let seen = turn(&mut events).await;
     let profile = std::fs::read_to_string(fake._dir.path().join("profile")).unwrap();
     assert_eq!(Path::new(&profile), home.path().join("1"));
+    assert!(
+        std::fs::read_to_string(&fake.args)
+            .unwrap()
+            .lines()
+            .any(|s| s == "--dangerously-skip-permissions")
+    );
     let sent: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fake.stdin).unwrap()).unwrap();
     assert_eq!(sent["event"], "user");
@@ -485,4 +500,89 @@ async fn antigravity_delivers_the_task_and_records_the_cli_response() {
     assert!(persisted(&seen).iter().any(|item| matches!(item,
         Item::Message(m) if m.role == Role::Assistant && matches!(&m.content[0],
         Content::OutputText {text, ..} if text == "Found the regression."))));
+}
+
+#[derive(Default)]
+pub(crate) struct TestHost {
+    pending: std::sync::atomic::AtomicBool,
+    approval: tokio::sync::Notify,
+}
+
+impl crate::Host for TestHost {
+    fn specs(&self) -> Vec<crate::Spec> {
+        vec![crate::Spec {
+            name: "warp".into(),
+            description: "Manage threads".into(),
+            parameters: serde_json::json!({"type":"object"}),
+            class: crate::Class::Record,
+        }]
+    }
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        args: serde_json::Value,
+        input: Option<&'a str>,
+    ) -> crate::tools::BoxFuture<'a, anyhow::Result<serde_json::Value>> {
+        Box::pin(async move { Ok(serde_json::json!([name, args, input])) })
+    }
+    fn policy(&self) -> crate::Policy {
+        crate::Policy {
+            shell: crate::Auto::Ask,
+            ..Default::default()
+        }
+    }
+    fn approve<'a>(&'a self, request: crate::Approval) -> crate::tools::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if request.tool == "Claude Code · Read" {
+                self.approval.notify_one();
+                return std::future::pending().await;
+            }
+            false
+        })
+    }
+    fn has_updates(&self) -> anyhow::Result<bool> {
+        Ok(self.pending.load(Ordering::SeqCst))
+    }
+    fn updates(&self) -> anyhow::Result<Vec<Item>> {
+        assert!(self.pending.swap(false, Ordering::SeqCst));
+        Ok(vec![Item::developer_text(
+            "Child finished its assigned work.",
+        )])
+    }
+}
+
+#[tokio::test]
+async fn peer_wake_delivers_the_inbox_and_stop_cancels_a_pending_prompt() {
+    let fake = fake(TURN, None);
+    let script = r#"#!/bin/sh
+read -r init
+read -r update
+printf '%s' "$update" > update.json
+echo '{"type":"control_request","request_id":"one","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"file"}}}'
+read -r response
+"#;
+    std::fs::write(&fake.program, script).unwrap();
+    let cwd = tempfile::TempDir::new().unwrap();
+    let mut opts = settings(&fake.program, cwd.path(), None);
+    let host = Arc::new(TestHost::default());
+    host.pending.store(true, Ordering::SeqCst);
+    opts.host = Some(host.clone());
+    let (tx, rx) = mpsc::channel(256);
+    let mut events = acked(rx);
+    let handle = claude_code::spawn(opts, vec![], tx, quiet().0);
+    handle.send(Input::PeerWake).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), host.approval.notified())
+        .await
+        .unwrap();
+    let update: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(cwd.path().join("update.json")).unwrap()).unwrap();
+    assert_eq!(
+        update["message"]["content"][0]["text"],
+        "Child finished its assigned work."
+    );
+    handle.stop();
+    assert!(matches!(
+        turn(&mut events).await.last(),
+        Some(Event::Status(Status::Stopped))
+    ));
 }

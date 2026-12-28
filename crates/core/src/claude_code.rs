@@ -92,6 +92,7 @@ pub(crate) struct Start {
     pub effort: String,
     pub instructions: String,
     pub read_only: bool,
+    pub host: Option<Arc<dyn river_pilot_harness::Host>>,
     pub history: Vec<river_pilot_harness::Item>,
 }
 
@@ -110,6 +111,7 @@ pub(crate) fn spawn(
         effort: start.effort,
         instructions: start.instructions,
         read_only: start.read_only,
+        host: start.host,
         keep_alive: KEEP_ALIVE,
         profile_dir: (start.profile != "default").then(|| PathBuf::from(start.profile)),
     };

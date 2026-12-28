@@ -1765,32 +1765,9 @@ impl Agent {
         stored: Stored,
     ) -> Result<Handle> {
         let model = shape.model.clone();
-        if let Some((provider, id)) = crate::provider::split(&config.providers, &model)
-            && matches!(
-                provider.api,
-                crate::provider::Api::ClaudeCode | crate::provider::Api::Antigravity
-            )
-        {
-            let google = provider.api == crate::provider::Api::Antigravity;
-            let profile = (google, provider.base_url.clone());
-            let id = if google {
-                crate::providers::antigravity_model(provider, id, &shape.effort)
-            } else {
-                crate::claude_code::cli_model(id).to_owned()
-            };
-            return self.start_claude_code(core, thread, epoch, config, shape, stored, profile, id);
-        }
-        config.validate_context_window(&model, thread.context_window)?;
         let window = shape.window;
         let published = thread.published.is_some();
         let memory_agent = crate::memory_agent::is_agent(thread);
-        let mut routed_client = crate::providers::RoutedClient::new(core.clone())
-            .with_window(window)
-            .with_thread(thread.id.clone());
-        if !memory_agent {
-            routed_client = routed_client.with_thread_overflow();
-        }
-        let client: Arc<dyn ResponsesClient> = Arc::new(routed_client);
         let session_profile = stored.session_profile;
         let external_team = shape.external_team;
         let history = stored.history;
@@ -1853,6 +1830,84 @@ impl Agent {
         let session_cwd = external_cwd
             .clone()
             .unwrap_or_else(|| PathBuf::from(&thread.cwd));
+        let host = Arc::new(RiverPilotHost {
+            core: core.clone(),
+            agent: Arc::downgrade(self),
+            thread_id: thread.id.clone(),
+            epoch,
+            session: std::sync::OnceLock::new(),
+            published,
+            external_team,
+            hosted_session: shape.hosted_session.clone(),
+            external_cwd,
+            session_profile,
+            warp_styling: config.warp_styling,
+            memory_agent,
+            memory_autonomy: shape.memory_autonomy,
+            daily,
+            rich_html_briefs,
+            memory,
+            delegate: thread.delegate,
+            serper: if external_team { false } else { search.serper },
+        });
+        if let Some((provider, id)) = crate::provider::split(&config.providers, &model)
+            && matches!(
+                provider.api,
+                crate::provider::Api::ClaudeCode | crate::provider::Api::Antigravity
+            )
+        {
+            let google = provider.api == crate::provider::Api::Antigravity;
+            let id = if google {
+                crate::providers::antigravity_model(provider, id, &shape.effort)
+            } else {
+                crate::claude_code::cli_model(id).to_owned()
+            };
+            anyhow::ensure!(
+                !external_team,
+                "A local CLI cannot take another team's turns"
+            );
+            let plan_only = restricted || memory_agent;
+            let (events_tx, events_rx) = mpsc::channel(512);
+            let runtime = core.runtime();
+            let entered = runtime.enter();
+            let handle = crate::claude_code::spawn(
+                core,
+                crate::claude_code::Start {
+                    thread_id: thread.id.clone(),
+                    cwd: session_cwd,
+                    google,
+                    profile: provider.base_url.clone(),
+                    model: id,
+                    effort: shape.effort.clone(),
+                    instructions: thread.instructions.clone(),
+                    read_only: plan_only,
+                    host: (!google && !plan_only).then(|| host.clone() as Arc<dyn Host>),
+                    history: history.active,
+                },
+                events_tx,
+            );
+            let _ = host.session.set(handle.session());
+            drop(entered);
+            runtime.spawn(forward_with(
+                core.clone(),
+                thread.id.clone(),
+                handle.session(),
+                epoch,
+                window,
+                budget.trigger(),
+                events_rx,
+                false,
+            ));
+            return Ok(handle);
+        }
+        config.validate_context_window(&model, thread.context_window)?;
+        let mut routed_client = crate::providers::RoutedClient::new(core.clone())
+            .with_window(window)
+            .with_thread(thread.id.clone());
+        if !memory_agent {
+            routed_client = routed_client.with_thread_overflow();
+        }
+        let client: Arc<dyn ResponsesClient> = Arc::new(routed_client);
         let settings = Settings {
             thread_id: thread.id.clone(),
             cwd: session_cwd.clone(),
@@ -1937,26 +1992,6 @@ impl Agent {
         }
         let executor = Arc::new(self.sharing_edits(&thread.id, local_executor));
         self.track_executor(&thread.id, executor.clone());
-        let host = Arc::new(RiverPilotHost {
-            core: core.clone(),
-            agent: Arc::downgrade(self),
-            thread_id: thread.id.clone(),
-            epoch,
-            session: std::sync::OnceLock::new(),
-            published,
-            external_team,
-            hosted_session: shape.hosted_session.clone(),
-            external_cwd,
-            session_profile,
-            warp_styling: config.warp_styling,
-            memory_agent,
-            memory_autonomy: shape.memory_autonomy,
-            daily,
-            rich_html_briefs,
-            memory,
-            delegate: thread.delegate,
-            serper: if external_team { false } else { search.serper },
-        });
         let (events_tx, events_rx) = mpsc::channel(512);
         let trigger = settings.compaction_budget().trigger();
         let runtime = core.runtime();
@@ -1982,65 +2017,6 @@ impl Agent {
             external_team,
         );
         runtime.spawn(EXTERNAL_SCOPE.scope((external_team, shape.hosted_session.clone()), fwd));
-        Ok(handle)
-    }
-
-    /// Starts a session for `thread` on the user's installed Claude Code
-    /// (`crate::claude_code`), which runs the whole turn itself: its own
-    /// tools, permissions and compaction.
-    #[expect(clippy::too_many_arguments)]
-    fn start_claude_code(
-        self: &Arc<Self>,
-        core: &Core,
-        thread: &Thread,
-        epoch: u64,
-        config: &crate::config::Config,
-        shape: &TurnShape,
-        stored: Stored,
-        profile: (bool, String),
-        model: String,
-    ) -> Result<Handle> {
-        anyhow::ensure!(
-            !shape.external_team,
-            "Claude Code cannot take another team's turns; pick another model for this thread"
-        );
-        let read_only = thread.published.is_some()
-            || crate::memory_agent::is_agent(thread)
-            || stored
-                .session_profile
-                .as_ref()
-                .is_some_and(|profile| profile.read_only);
-        let window = shape.window;
-        let trigger = compaction_budget(thread, window, config).trigger();
-        let (events_tx, events_rx) = mpsc::channel(512);
-        let runtime = core.runtime();
-        let entered = runtime.enter();
-        let handle = crate::claude_code::spawn(
-            core,
-            crate::claude_code::Start {
-                thread_id: thread.id.clone(),
-                cwd: PathBuf::from(&thread.cwd),
-                google: profile.0,
-                profile: profile.1,
-                model,
-                effort: shape.effort.clone(),
-                instructions: thread.instructions.clone(),
-                read_only,
-                history: stored.history.active,
-            },
-            events_tx,
-        );
-        drop(entered);
-        runtime.spawn(forward_with(
-            core.clone(),
-            thread.id.clone(),
-            handle.session(),
-            epoch,
-            window,
-            trigger,
-            events_rx,
-            false,
-        ));
         Ok(handle)
     }
 
