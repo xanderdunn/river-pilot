@@ -128,15 +128,18 @@ async function triggerRecovery(scenario) {
 }
 
 async function checkReply(id) {
-  // A discarded draft can appear before the replacement reaches the window.
+  // The snapshot, item deletions and rendered turn rows arrive separately.
+  // Wait for the recovered transcript, including removal of the old draft.
   await browser.waitUntil(
-    async () =>
-      (
-        await $$('.messages[data-history-loaded="true"] .message.assistant').map((row) =>
-          row.getText(),
-        )
-      ).some((text) => text.includes('Recovered after empty reasoning')),
-    { timeoutMsg: 'The replacement reply did not appear' },
+    async () => {
+      const replies = await $$('.messages[data-history-loaded="true"] .message.assistant');
+      return (
+        replies.length === 1 &&
+        (await replies[0].getText()).includes('Recovered after empty reasoning') &&
+        (await summaries()).length === 1
+      );
+    },
+    { timeout: 5000, timeoutMsg: 'The replacement did not supersede the stalled draft' },
   );
   const transcript = await items(id);
   assert.ok(!transcript.some((item) => item.kind === 'error' || item.state === 'running'));
